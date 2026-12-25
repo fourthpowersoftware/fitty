@@ -45,7 +45,8 @@ export const TIMESTAMP_FIELD_NUMBER = 253;
  * @returns {boolean}
  */
 export function isDataMessageByte(byte) {
-  return Number.isInteger(byte) && byte >= 0 && byte <= 0xff && (byte & DEF_HEADER_BIT) === 0;
+  return Number.isInteger(byte) && byte >= 0 && byte <= 0xff &&
+    ((byte & COMPRESSED_TS_BIT)!== 0 || (byte & DEF_HEADER_BIT) === 0);
 }
 
 /**
@@ -58,8 +59,7 @@ export function isDataMessageByte(byte) {
  */
 export function isCompressedTimestampByte(byte) {
   return Number.isInteger(byte) && byte >= 0 && byte <= 0xff &&
-    (byte & COMPRESSED_TS_BIT) === COMPRESSED_TS_BIT &&
-    (byte & DEF_HEADER_BIT) === 0;
+    (byte & COMPRESSED_TS_BIT) === COMPRESSED_TS_BIT;
 }
 
 /**
@@ -75,66 +75,52 @@ export function decodeMessageHeaderByte(byte) {
   if (!Number.isInteger(byte) || byte < 0 || byte > 0xff) {
     throw new RangeError(`decodeMessageHeaderByte: byte must be an integer in [0,255], got ${byte}`);
   }
+  if ((byte & COMPRESSED_TS_BIT)!== 0) {
+    return {
+      compressedTimestamp: true,
+      localType: (byte >> 5) & 0x03,
+      timeOffset: byte & 0x1f,
+    };
+  }
   return {
-    compressedTimestamp: (byte & COMPRESSED_TS_BIT) !== 0,
+    compressedTimestamp: false,
     architecture: (byte >> ARCH_SHIFT) & ARCH_MASK,
     localType: byte & LOCAL_TYPE_MASK,
   };
 }
 
 /**
- * Read a compressed timestamp from `bytes` at `offset`.
- *
- * The number of bytes (and bit width) is determined by the definition's
- * `timestamp` field `size` (SPEC §6.4):
- *   size 1 → 1 byte, 7-bit seconds;
- *   size 2 → 2 bytes, 12-bit seconds (low nibble of byte 1 = high 4 bits);
- *   size 3 → 3 bytes, 20-bit seconds (low nibble of byte 2 = high 4 bits).
- * No standard form exists for other sizes; for those we fall back to reading
- * `tsFieldSize` bytes as an unsigned little-endian seconds offset and record
- * a warning (permissive, SPEC §8).
+ * Read a compressed timestamp header at `offset` (header-only Garmin wire
+ * model): the 5-bit time offset lives in header bits 0-4 and the 2-bit
+ * local message type in bits 6-5. No following timestamp bytes exist.
+ * `tsFieldSize` and `warnings` are accepted for frozen-export compatibility
+ * and ignored.
  *
  * @param {Uint8Array} bytes
- * @param {number} offset
- * @param {number} tsFieldSize the definition's timestamp field `size` (1/2/3/...).
- * @param {string[]} warnings collected warnings (mutated in place; optional).
- * @returns {{seconds: number, size: number, bits: number, rawBytes: Uint8Array}}
- * @throws {RangeError} on bad bytes/offset or a short buffer.
+ * @param {number} offset index of the header byte.
+ * @returns {{seconds: number, size: number, bits: number, rawBytes: Uint8Array, localType: number, timeOffset: number}}
+ * @throws {RangeError} on bad bytes/offset or a non-compressed header byte.
  */
 export function readCompressedTimestamp(bytes, offset, tsFieldSize, warnings) {
-  if (!bytes || typeof bytes.length !== 'number') {
+  if (!bytes || typeof bytes.length!== 'number') {
     throw new RangeError('readCompressedTimestamp: bytes (Uint8Array) is required');
   }
-  if (!Number.isInteger(offset) || offset < 0) {
-    throw new RangeError(`readCompressedTimestamp: offset must be a non-negative integer, got ${offset}`);
+  if (!Number.isInteger(offset) || offset < 0 || offset >= bytes.length) {
+    throw new RangeError(`readCompressedTimestamp: offset must be an integer in [0, ${bytes.length}), got ${offset}`);
   }
-  const warn = Array.isArray(warnings) ? warnings : [];
-  let size;
-  let bits;
-  if (tsFieldSize === 1) { size = 1; bits = 7; }
-  else if (tsFieldSize === 2) { size = 2; bits = 12; }
-  else if (tsFieldSize === 3) { size = 3; bits = 20; }
-  else {
-    size = Number.isInteger(tsFieldSize) && tsFieldSize > 0 ? tsFieldSize : 4;
-    bits = size * 8;
-    warn.push(`readCompressedTimestamp: non-standard timestamp field size ${tsFieldSize}; reading ${size} bytes as unsigned LE seconds offset`);
+  const headerByte = bytes[offset];
+  if (!Number.isInteger(headerByte) || (headerByte & COMPRESSED_TS_BIT) === 0) {
+    throw new RangeError(`readCompressedTimestamp: header byte at offset ${offset} is not a compressed-timestamp header`);
   }
-  if (offset + size > bytes.length) {
-    throw new RangeError(`readCompressedTimestamp: buffer has ${bytes.length} bytes, need ${offset + size} at offset ${offset}`);
-  }
-  const rawBytes = bytes.slice(offset, offset + size);
-  let seconds;
-  if (tsFieldSize === 1) {
-    seconds = rawBytes[0] & 0x7f;
-  } else if (tsFieldSize === 2) {
-    seconds = rawBytes[0] | (((rawBytes[1]) & 0x0f) << 8);
-  } else if (tsFieldSize === 3) {
-    seconds = rawBytes[0] | (rawBytes[1] << 8) | (((rawBytes[2]) & 0x0f) << 16);
-  } else {
-    seconds = 0;
-    for (let i = 0; i < size; i++) seconds |= rawBytes[i] << (8 * i);
-  }
-  return { seconds, size, bits, rawBytes };
+  const timeOffset = headerByte & 0x1f;
+  return {
+    seconds: timeOffset,
+    size: 0,
+    bits: 5,
+    rawBytes: new Uint8Array(0),
+    localType: (headerByte >> 5) & 0x03,
+    timeOffset,
+  };
 }
 
 /**
@@ -205,16 +191,17 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
     let value;
 
     if (effectiveCompressed && def.number === TIMESTAMP_FIELD_NUMBER) {
-      const comp = readCompressedTimestamp(bytes, pos, timestampField.size, warnings);
-      rawBytes = comp.rawBytes;
-      rawValue = comp.seconds; // the stored relative seconds offset
+      rawBytes = new Uint8Array(0);
+      rawValue = header.timeOffset;
       if (typeof timeFromEpoch === 'number') {
-        value = timeFromEpoch + comp.seconds; // resolved absolute epoch time
+        const prev = timeFromEpoch;
+        value = rawValue >= (prev & 0x1f)
+     ? ((prev & 0xffffffE0) | rawValue)
+          : ((prev & 0xffffffE0) + rawValue + 0x20);
       } else {
         value = null;
-        warnings.push(`parseDataMessage: compressed timestamp (localType ${localType}) but no time-from-epoch known yet; value null`);
+        warnings.push(`parseDataMessage: compressed timestamp (localType ${localType}) but no prior time-from-epoch known; value null`);
       }
-      pos += comp.size;
     } else {
       const size = Number.isInteger(def.size) && def.size >= 0 ? def.size : 0;
       if (size === 0) {

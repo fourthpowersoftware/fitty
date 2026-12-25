@@ -164,7 +164,7 @@ export function parse(bytes) {
   while (pos < hardEnd) {
     const headerByte = bytes[pos];
 
-    if (headerByte & 0x40) {
+    if ((headerByte & 0x80) === 0 && (headerByte & 0x40)) {
       // ---- definition message (bit 6 set, bit 7 clear) --------------------
       let def;
       try {
@@ -210,7 +210,7 @@ export function parse(bytes) {
     }
 
     // ---- data message (bit 6 clear) ---------------------------------------
-    const localType = headerByte & 0x0f;
+    const localType = (headerByte & 0x80)!== 0? ((headerByte >> 5) & 0x03) : (headerByte & 0x0f);
     const def = localDefs[localType];
     if (!def) {
       // A data message before any definition for its local type: we cannot size

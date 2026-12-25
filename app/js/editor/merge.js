@@ -25,7 +25,7 @@ import {
   snapshotFields, rawBytesEqual, changedFieldIndices, restoreChangedFields,
   LAP_MESSAGE_TYPE, RECORD_MESSAGE_TYPE,
 } from './recalc.js';
-import { renormalizeCompressedTimestamps, normalizeCompressedSize, compressedOffsetBounds, packCompressedTimestamp, scanBackwardTimestamp } from './merge-timestamps.js';
+import { renormalizeCompressedTimestamps, packCompressedTimestamp, scanBackwardTimestamp } from './merge-timestamps.js';
 import {
   toSnakeName, mergeFieldKind, finiteFieldValue, mergeLapFieldValues,
   shadowRecordsForMerge, prepareFieldWrite,
@@ -218,7 +218,7 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
   }
 
   const warnings = [];
-  const origRaw = target.raw;
+  const origRaw = Uint8Array.from(target.raw);
   const origDirty = target.dirty;
   const snapshot = snapshotFields(target);
   const restoreTarget = () => {
@@ -303,31 +303,17 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
     } else if (runEnd === null) {
       warnings.push('applyLapMerge: no run-end timestamp source (the last lap and the run records carry none) — the target timestamp is kept');
     } else if (target.compressedTimestamp === true) {
-      // Compressed target: recompute the RELATIVE offset against the target's
-      // UNCHANGED base (the nearest preceding resolvable timestamp — every
-      // deletion sits AFTER the target, so its base is untouched).
-      const tsDef = target.definition.fields.find((f) => f.number === TIMESTAMP_FIELD_NUMBER);
-      const tsSize = Number.isInteger(tsDef.size) && tsDef.size > 0 ? tsDef.size : 0;
-      if (tsSize === 0) {
-        throw new RangeError('applyLapMerge: the target uses a compressed timestamp with a non-standard field size (0); its timestamp cannot be rewritten by the merge');
-      }
       const base = scanBackwardTimestamp(fitFile, targetIdx - 1);
       if (base === null) {
         warnings.push('applyLapMerge: the target timestamp is a compressed offset with no resolvable base before it — the target timestamp is kept');
       } else {
-        const size = normalizeCompressedSize(tsSize);
-        const newOffset = runEnd - base;
-        const maxOffset = compressedOffsetBounds(size);
-        if (newOffset < 0 || newOffset > maxOffset) {
-          throw new RangeError(`applyLapMerge: the merged timestamp ${runEnd} is not representable as a compressed offset against base ${base} (offset ${newOffset}, ${size}-byte form max ${maxOffset}) — refusing`);
+        const delta = runEnd - base;
+        if (delta < 0 || delta > 31) {
+          throw new RangeError(`applyLapMerge: the merged timestamp ${runEnd} is not representable as a compressed offset against base ${base} (delta ${delta}) — refusing`);
         }
-        if (newOffset !== tsField.rawValue) {
-          plannedTs = {
-            field: tsField,
-            newRaw: packCompressedTimestamp(newOffset, tsSize),
-            newRawValue: newOffset,
-            decoded: runEnd,
-          };
+        const newOffset = runEnd & 0x1f;
+        if (newOffset!== tsField.rawValue) {
+          plannedTs = { field: tsField, newOffset, decoded: runEnd };
         }
       }
     } else {
@@ -351,7 +337,15 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
       applyFieldEdit(fitFile, targetIdx, p.field, p.newRaw, p.newRawValue, p.decoded);
     }
     if (plannedTs) {
-      applyFieldEdit(fitFile, targetIdx, plannedTs.field, plannedTs.newRaw, plannedTs.newRawValue, plannedTs.decoded);
+      if ('newOffset' in plannedTs) {
+        target.raw[0] = 0x80 | ((target.localType & 0x03) << 5) | (plannedTs.newOffset & 0x1f);
+        plannedTs.field.rawValue = plannedTs.newOffset;
+        plannedTs.field.rawBytes = new Uint8Array(0);
+        plannedTs.field.value = plannedTs.decoded;
+        target.dirty = true;
+      } else {
+        applyFieldEdit(fitFile, targetIdx, plannedTs.field, plannedTs.newRaw, plannedTs.newRawValue, plannedTs.decoded);
+      }
     }
   } catch (err) {
     restoreTarget();

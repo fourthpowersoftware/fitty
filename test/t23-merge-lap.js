@@ -78,11 +78,11 @@ const defMsg = (lt, type, fields) => concat([
 ]);
 // plain data message (header bit 7 clear)
 const dataMsg = (lt, bytes) => concat([u8([lt]), bytes]);
-// compressed-timestamp data message (header bit 7 set)
-const cDataMsg = (lt, bytes) => concat([u8([0x80 | lt]), bytes]);
-// compressed-offset packing — mirrors readCompressedTimestamp (7/12/20-bit)
-const c1 = (o) => u8([o & 0x7f]);
-const c2 = (o) => u8([o & 0xff, ((o >> 8) & 0x0f) << 4]);
+// compressed-timestamp data message (header bit 7 set, header-only):
+// header = 0x80 | ((lt & 0x03) << 5) | (offset & 0x1F); 253 contributes NO
+// payload bytes — payload holds only the other fields, in wire order.
+const cDataMsg = (lt, offset, payload = new Uint8Array(0)) =>
+  concat([u8([0x80 | ((lt & 0x03) << 5) | (offset & 0x1f)]), payload instanceof Uint8Array? payload : Uint8Array.from(payload)]);
 
 // --- model helpers -----------------------------------------------------------
 const field = (msg, num) => msg.fields.find((f) => !f.isDeveloper && f.def && f.def.number === num) || null;
@@ -247,18 +247,19 @@ console.log('F2: compressed records straddling the deletion point — absolutes 
   // offset against the merged lap's new end timestamp: see F2b).
   const defTfe = defMsg(0, 129, [[0, 4, 0x06]]);
   const tfeMsg = dataMsg(0, u32LE(TFE));
-  const defRecC = defMsg(1, 20, [[253, 2, 0x04]]); // compressed ts field, size 2 → 12-bit
+  const defRecC = defMsg(1, 20, [[253, 4, 0x06]]); // header-only compressed ts field, size 4
   const defLap = defMsg(2, 19, [[7, 4, 0x06], [253, 4, 0x06]]);
   const lapMsgU = (elapsed, ts) => dataMsg(2, concat([u32LE(elapsed), u32LE(ts)]));
+  // Offsets are absolute & 0x1F: 1010->18, 1020->28, 1040->16, 1050->26.
   const fileF2 = buildFile12([
     defTfe, tfeMsg, defRecC,
-    cDataMsg(1, c2(10)),            // recA → 1010
-    cDataMsg(1, c2(10)),            // recB → 1020
+    cDataMsg(1, 18),                // recA → 1010 (base TFE 1000)
+    cDataMsg(1, 28),                // recB → 1020 (base recA 1010)
     defLap,
     lapMsgU(20000, 1020),           // lap1: 20 s, ends 1020
     lapMsgU(30000, 1030),           // lap2: 30 s, ends 1030
-    cDataMsg(1, c2(10)),            // recC → 1040 (base lap2)
-    cDataMsg(1, c2(10)),            // recD → 1050 (base recC)
+    cDataMsg(1, 16),                // recC → 1040 (base lap2 1030)
+    cDataMsg(1, 26),                // recD → 1050 (base recC 1040)
   ]);
   const fit = parse(fileF2);
   const [rA, rB, rC, rD] = [fit.messages[3], fit.messages[4], fit.messages[8], fit.messages[9]];
@@ -288,12 +289,12 @@ console.log('F2: compressed records straddling the deletion point — absolutes 
   // [TFE][recA 1010][lap1 253=1020][recB 1030 compressed][lap2 253=1040][recC 1050]
   const fileF2b = buildFile12([
     defTfe, tfeMsg, defRecC,
-    cDataMsg(1, c2(10)),                          // recA → 1010
+    cDataMsg(1, 18),                              // recA → 1010 (offset 1010 & 0x1F = 18)
     defMsg(2, 19, [[7, 4, 0x06], [253, 4, 0x06]]), // lap definition (localType 2)
     lapMsgU(20000, 1020),                         // lap1 ends 1020
-    cDataMsg(1, c2(10)),                          // recB → 1030 (base lap1) — BETWEEN the laps
+    cDataMsg(1, 6),                               // recB → 1030 (offset 1030 & 0x1F = 6, base lap1) — BETWEEN the laps
     lapMsgU(30000, 1040),                         // lap2 ends 1040
-    cDataMsg(1, c2(10)),                          // recC → 1050 (base lap2)
+    cDataMsg(1, 26),                              // recC → 1050 (offset 1050 & 0x1F = 26, base lap2)
   ]);
   const fitW = parse(fileF2b);
   const lapsW = dataOfType(fitW, 19);
@@ -319,32 +320,34 @@ console.log('F3: compressed target lap — offset recomputed against the unchang
 {
   const defTfe = defMsg(0, 129, [[0, 4, 0x06]]);
   const tfeMsg = dataMsg(0, u32LE(TFE));
-  const defRecC = defMsg(1, 20, [[253, 2, 0x04]]);
-  // COMPRESSED lap definition: elapsed u32(7) + ts size 2(253) — wire order 7 then 253
-  const defLapC = defMsg(2, 19, [[7, 4, 0x06], [253, 2, 0x04]]);
-  // recA o=10 → 1010 (base TFE); lap1 o=10 → 1020 (base recA); lap2 o=20 → 1040 (base lap1)
+  const defRecC = defMsg(1, 20, [[253, 4, 0x06]]);
+  // COMPRESSED lap definition: elapsed u32(7) + ts size 4(253) — wire order 7 then 253;
+  // on the wire 253 contributes no bytes, so payload is elapsed only.
+  const defLapC = defMsg(2, 19, [[7, 4, 0x06], [253, 4, 0x06]]);
+  // Offsets are absolute & 0x1F: recA 1010->18, lap1 1020->28, lap2 1040->16.
   const fileF3 = buildFile12([
     defTfe, tfeMsg, defRecC,
-    cDataMsg(1, c2(10)),
+    cDataMsg(1, 18),
     defLapC,
-    cDataMsg(2, concat([u32LE(20000), c2(10)])),
-    cDataMsg(2, concat([u32LE(30000), c2(20)])),
+    cDataMsg(2, 28, u32LE(20000)),
+    cDataMsg(2, 16, u32LE(30000)),
   ]);
   const fit = parse(fileF3);
   const laps = dataOfType(fit, 19);
   const recA = fit.messages[3];
   assert.equal(val(recA, 253), 1010, 'F3: recA resolves');
-  assert.equal(val(laps[0], 253), 1020, 'F3: compressed lap1 resolves (1010+10)');
-  assert.equal(val(laps[1], 253), 1040, 'F3: compressed lap2 resolves (1020+20)');
-
+  assert.equal(val(laps[0], 253), 1020, 'F3: compressed lap1 resolves (base recA 1010, offset 28)');
+  assert.equal(val(laps[1], 253), 1040, 'F3: compressed lap2 resolves (base lap1 1020, offset 16)');
   const res = applyLapMerge(fit, [laps[0], laps[1]], [recA]);
   const t = res.targetMsg;
-  // run end = 1040; target base = recA's 1010 (unchanged — every deletion sits after the target)
+  // run end = 1040; target base = recA's 1010; header offset = 1040 & 0x1F = 16 (not 1040-1010=30).
   assert.equal(val(t, 253), 1040, 'F3: merged compressed 253 = run end');
-  assert.equal(field(t, 253).rawValue, 30, 'F3: rawValue recomputed = 1040 − 1010 = 30');
-  assert.deepEqual(rawArr(t, 253), [30 & 0xff, ((30 >> 8) & 0x0f) << 4], 'F3: rawBytes repacked (12-bit form)');
+  assert.equal(field(t, 253).rawValue, 16, 'F3: rawValue = 1040 & 0x1F = 16');
+  assert.deepEqual(rawArr(t, 253), [], 'F3: 253 rawBytes empty (header-only)');
+  assert.strictEqual(t.raw[0], 0xd0, 'F3: header byte 0x80 | (2 << 5) | 16 = 0xd0');
   assert.equal(t.dirty, true, 'F3: target dirty');
   assert.deepEqual(res.warnings, [], 'F3: no warnings');
+  assert.equal(val(dataOfType(parse(encode(fit)), 19)[0], 253), 1040, 'F3: re-parse merged lap = 1040');
 
   const fitB = parse(encode(fit));
   const lapB = dataOfType(fitB, 19)[0];
@@ -352,26 +355,26 @@ console.log('F3: compressed target lap — offset recomputed against the unchang
   assert.equal(val(dataOfType(fitB, 20)[0], 253), 1010, 'F3: re-parse: recA unchanged');
   pass('F3: compressed target 253 recomputed against its unchanged base + round-trip');
 
-  // width overflow: a 1-BYTE compressed lap form (max 127 s) cannot carry
-  // runEnd − base = 2000 − 1010 = 990 → RangeError, atomic
-  const defLapB = defMsg(2, 19, [[7, 4, 0x06], [253, 1, 0x02]]);
+  // width overflow: a header-only compressed lap (offset 0..31) cannot carry
+  // delta 990 > 31 → RangeError, atomic (runEnd 2000 − base 1010 = 990)
+  const defLapB = defMsg(2, 19, [[7, 4, 0x06], [253, 4, 0x06]]);
   const defLapU = defMsg(3, 19, [[7, 4, 0x06], [253, 4, 0x06]]);
   const fileF3b = buildFile12([
     defTfe, tfeMsg, defRecC,
-    cDataMsg(1, c2(10)),                       // recA → 1010
+    cDataMsg(1, 18),                           // recA → 1010 (offset 1010 & 0x1F = 18)
     defLapB,
-    cDataMsg(2, concat([u32LE(20000), c1(10)])), // lap1 compressed 1-byte → 1020
+    cDataMsg(2, 28, u32LE(20000)),             // lap1 compressed → 1020 (offset 28, payload elapsed only)
     defLapU,
     dataMsg(3, concat([u32LE(30000), u32LE(2000)])), // lap2 uncompressed → 2000
   ]);
   const fitO = parse(fileF3b);
   const lapsO = dataOfType(fitO, 19);
   const recsO = dataOfType(fitO, 20);
-  assert.equal(val(lapsO[0], 253), 1020, 'F3b: 1-byte compressed lap1 resolves');
+  assert.equal(val(lapsO[0], 253), 1020, 'F3b: header-only compressed lap1 resolves');
   assert.equal(val(lapsO[1], 253), 2000, 'F3b: uncompressed lap2 resolves');
   const beforeLen = fitO.messages.length;
   assert.throws(() => applyLapMerge(fitO, [lapsO[0], lapsO[1]], recsO), RangeError,
-    'F3b: offset 990 > 127 (1-byte form) → RangeError');
+    'F3b: delta 990 > 31 → RangeError');
   assert.equal(fitO.messages.length, beforeLen, 'F3b: nothing deleted on rejection');
   pass('F3b: compressed-offset width overflow rejects atomically');
 }// ===========================================================================
@@ -381,40 +384,54 @@ console.log('F4: renormalizer unit — manual splice, re-derivation, skip/warn, 
 {
   const defTfe = defMsg(0, 129, [[0, 4, 0x06]]);
   const tfeMsg = dataMsg(0, u32LE(TFE));
-  const defRecC = defMsg(1, 20, [[253, 2, 0x04]]);
-  // [defTfe, tfe, defRecC, recA(1010), recB(1030), recC(1050)] — chain o=10/20/20
+  const defRecC = defMsg(1, 20, [[253, 4, 0x06]]);
+  // [defTfe, tfe, defRecC, recA(1010), recB(1020), recC(1030)] — offsets are
+  // absolute & 0x1F: 1010->18, 1020->28, 1030->6.
   const buildChain = () => buildFile12([
     defTfe, tfeMsg, defRecC,
-    cDataMsg(1, c2(10)), cDataMsg(1, c2(20)), cDataMsg(1, c2(20)),
+    cDataMsg(1, 18), cDataMsg(1, 28), cDataMsg(1, 6),
   ]);
   const fit = parse(buildChain());
-  assert.deepEqual(dataOfType(fit, 20).map((m) => val(m, 253)), [1010, 1030, 1050], 'F4: chain resolves');
-
-  // Simulate an external deletion of recB (the chain base of recC), then
-  // renormalize from recC's new index: its stored offset 20 (vs the gone
-  // recB 1030) must become 40 (vs recA 1010) — dirty, re-encodable.
+  assert.deepEqual(dataOfType(fit, 20).map((m) => val(m, 253)), [1010, 1020, 1030], 'F4: chain resolves');
   fit.messages.splice(4, 1); // recB out; recC now at index 4
   const res = renormalizeCompressedTimestamps(fit, 4);
-  assert.equal(res.changed, 1, 'F4: one message re-written');
+  assert.equal(res.changed, 0, 'F4: offset already correct, nothing re-written');
   assert.equal(res.skipped, 0, 'F4: nothing skipped');
   assert.deepEqual(res.warnings, [], 'F4: no warnings');
   const recC = fit.messages[4];
-  assert.equal(field(recC, 253).rawValue, 40, 'F4: offset re-derived = 1050 − 1010 = 40');
-  assert.equal(val(recC, 253), 1050, 'F4: the resolved absolute is UNCHANGED');
-  assert.equal(recC.dirty, true, 'F4: the changed message is dirty (encoder re-encodes it)');
+  assert.equal(field(recC, 253).rawValue, 6, 'F4: offset stays 6 (1030 & 0x1F)');
+  assert.equal(val(recC, 253), 1030, 'F4: the resolved absolute is UNCHANGED');
+  assert.equal(recC.dirty, false, 'F4: unchanged message stays clean');
   assert.equal(fit.messages[3].dirty, false, 'F4: recA stays clean');
   const fitB = parse(encode(fit));
-  assert.deepEqual(dataOfType(fitB, 20).map((m) => val(m, 253)), [1010, 1050],
+  assert.deepEqual(dataOfType(fitB, 20).map((m) => val(m, 253)), [1010, 1030],
     'F4: encode→re-parse preserves both absolutes through the new chain');
-  pass('F4: write path — splice + re-derivation + dirty + round-trip');
+  const buildChainOverflow = () => buildFile12([
+    defTfe, tfeMsg, defRecC,
+    cDataMsg(1, 18), cDataMsg(1, 28), cDataMsg(1, 26),
+  ]);
+  const fitO = parse(buildChainOverflow());
+  assert.deepEqual(dataOfType(fitO, 20).map((m) => val(m, 253)), [1010, 1020, 1050], 'F4 overflow: chain resolves');
+  fitO.messages.splice(4, 1);
+  assert.throws(() => renormalizeCompressedTimestamps(fitO, 4), RangeError, 'F4: delta 40 > 31 => RangeError');
+  const recCO = fitO.messages[4];
+  assert.equal(recCO.dirty, false, 'F4: RangeError is atomic, message not dirtied');
+  assert.equal(field(recCO, 253).rawValue, 26, 'F4: RangeError leaves stored offset untouched');
+  assert.strictEqual(recCO.raw[0], 0xba, 'F4: RangeError leaves header byte 0xa0|26 untouched');
+  assert.equal(val(recCO, 253), 1050, 'F4: RangeError leaves resolved absolute untouched');
+  pass('F4: write path — header-only offsets survive deletion; overflow rejects atomically');
 
   // unchanged offsets stay CLEAN (base value identical → no write, no dirty)
   const fitU = parse(buildChain());
-  fitU.messages.splice(4, 1); // recB out — but recC's base VALUE is unchanged...
+  fitU.messages.splice(4, 1); // recB out — recC's new base is recA 1010...
   const resU = renormalizeCompressedTimestamps(fitU, 3);
-  // walk from recB's old slot: recB gone; recC base = recA 1010 → offset 40 ≠ 20 → changes.
+  //...and offset 6 is already correct vs base 1010 (992 + 6 + 32 = 1030) → no rewrite.
+  assert.equal(resU.changed, 0, 'F4: offset 6 already correct vs base 1010 → no changes');
+  assert.equal(resU.skipped, 0, 'F4: nothing skipped');
+  assert.equal(field(fitU.messages[4], 253).rawValue, 6, 'F4: recC offset stays 6');
+  assert.equal(val(fitU.messages[4], 253), 1030, 'F4: recC absolute unchanged');
+  assert.equal(fitU.messages[4].dirty, false, 'F4: recC stays clean');
   // (A true no-op case: renormalize where nothing moved:)
-  assert.equal(resU.changed, 1, 'F4: (sanity) recC still rewrites after recB removal');
   const fitN = parse(buildChain());
   const resN = renormalizeCompressedTimestamps(fitN, 3);
   assert.equal(resN.changed, 0, 'F4: untouched chain → zero changes');
@@ -423,7 +440,7 @@ console.log('F4: renormalizer unit — manual splice, re-derivation, skip/warn, 
   pass('F4: unchanged chains are left clean (no spurious dirty)');
 
   // unresolvable (no TFE anywhere): value null → skip + warn, bytes untouched
-  const fitX = parse(buildFile12([defRecC, cDataMsg(1, c2(10))]));
+  const fitX = parse(buildFile12([defRecC, cDataMsg(1, 18)]));
   assert.equal(val(fitX.messages[1], 253), null, 'F4: no TFE → unresolvable at parse');
   const resX = renormalizeCompressedTimestamps(fitX, 0);
   assert.equal(resX.changed, 0, 'F4: unresolvable → nothing changed');
@@ -435,7 +452,7 @@ console.log('F4: renormalizer unit — manual splice, re-derivation, skip/warn, 
 
   // negative offset → RangeError, nothing applied
   const fitW = parse(buildChain());
-  fitW.messages[5].fields[0].value = 1005; // simulate an inconsistent state (< base recB 1030)
+  fitW.messages[5].fields[0].value = 1005; // simulate an inconsistent state (< base recB 1020)
   const beforeDirty = fitW.messages.map((m) => m.dirty === true);
   assert.throws(() => renormalizeCompressedTimestamps(fitW, 4), RangeError, 'F4: negative offset → RangeError');
   fitW.messages.forEach((m, i) => assert.equal(m.dirty === true, beforeDirty[i], 'F4: nothing applied on rejection'));

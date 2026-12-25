@@ -407,18 +407,17 @@ const pass = (name) => {
   pass('developer data field: 1 warning, dev raw preserved, byte-for-byte round-trip');
 }
 
-// 9. 12-bit compressed timestamp + multiple time-from-epoch messages
+// 9. Header-only compressed timestamp + multiple time-from-epoch messages
 //    (T23 chain semantics): TFE 5000 first, TFE 4000 second → the record
 //    resolves against the LAST message timestamp (the chain base, 4000), not
-//    the first-seen (5000). The last TFE here is also the earliest, so the
-//    expected 7906 is identical under the old T07 earliest-TFE model.
+//    the first-seen (5000).
 //    (msg 129 is not in the T04 profile → 1 "unknown global 0x81" warning.)
 {
   const defTfe = buildDefinition(0, 129, [[0, 4, 0x06]]); // TFE: local timestamp u32
   const tfe1 = concat([u8([0]), u32LE(5000)]);
   const tfe2 = concat([u8([0]), u32LE(4000)]);
-  const defRec = buildDefinition(1, 20, [[253, 2, 0x06]]); // ts field size 2 → 12-bit
-  const rec = concat([u8([0x80 | 1]), u8([0x42, 0x0f])]);  // 0x0F42 = 3906 s
+  const defRec = buildDefinition(1, 20, [[253, 4, 0x06]]); // ts field size 4, header-only compressed ts
+  const rec = u8([0x80 | (1 << 5) | 6]); // 0xa6: compressed, localType 1, timeOffset 6; no payload bytes
   const file = buildFitFile14({ messages: [defTfe, tfe1, tfe2, defRec, rec] });
 
   let fit;
@@ -428,14 +427,17 @@ const pass = (name) => {
   assert.equal(fit.messages.length, 5);
   const m = fit.messages[4];
   assert.equal(m.compressedTimestamp, true, 'compressed-timestamp data message');
+  assert.strictEqual(m.raw[0], 0xa6, 'header byte 0xa6 (localType 1, timeOffset 6)');
+  assert.strictEqual(m.raw.length, 1, 'compressed record has no payload bytes');
   const ts = m.fields[0];
-  assert.equal(ts.rawValue, 3906, '12-bit relative seconds (0x42 | 0x0F<<8 = 0x0F42)');
-  assert.equal(ts.value, 7906, 'resolved against the chain base 4000 (last TFE seen; 5000 would give 8906)');
+  assert.deepEqual(Array.from(ts.rawBytes), [], '253 rawBytes empty (header-only)');
+  assert.strictEqual(ts.rawValue, 6, 'header timeOffset 6');
+  assert.strictEqual(ts.value, 4006,'resolved against the chain base 4000 (last TFE seen; 4000 low5=0, 4000|6=4006)');
   assert.equal(fit.messages[1].fields[0].value, 5000, 'first TFE value');
-  assert.equal(fit.messages[2].fields[0].value, 4000, 'second TFE value');
+  assert.equal(fit.messages[2].fields[0].value, 4000,'second TFE value');
 
   assert.deepEqual(Array.from(encode(fit)), Array.from(file), 'byte-for-byte round-trip');
-  pass('12-bit compressed timestamp + multiple TFE: chain base = last TFE (4000), 1 warning, round-trips');
+  pass('header-only compressed timestamp + multiple TFE: chain base = last TFE (4000), 1 warning, round-trips');
 }
 
 // 10. Field with size==0 (variable-length): 1 warning, empty rawBytes, null

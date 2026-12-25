@@ -326,7 +326,7 @@ function pass(name) {
   ]);
   const def2 = Uint8Array.from([
     0x42, 0x00, 0x00, 0x00, 0x04, 0x02,
-    0xfd, 0x01, 0x02, // f0: num 253, size 1, u8 (compressed ts)
+    0xfd, 0x04, 0x06, // f0: num 253, size 4, u32 (header-only compressed ts)
     0x14, 0x02, 0x04, // f1: num 20, size 2, u16
   ]);
   const def3 = Uint8Array.from([
@@ -359,9 +359,8 @@ function pass(name) {
     // f2 (u8, size 0) consumes no bytes
   ]);
   const data2 = Uint8Array.from([
-    0x82, // header: data + compressed ts, localType 2
-    0x35, // field 253: 1-byte compressed offset = 53 s
-    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513
+    0xc5, // header: compressed ts, localType 2, timeOffset 5
+    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513 (253 contributes no wire bytes)
   ]);
   const data3 = Uint8Array.from([
     0x03, // header: data, localType 3
@@ -444,8 +443,8 @@ function pass(name) {
   const newRaw20 = new Uint8Array([0x34, 0x12]); // 0x1234 LE
   f20.rawBytes = newRaw20;
   f20.rawValue = 0x1234;
-  // in-msg offset of field 20 = 1 (header) + 1 (ts size 1) = 2.
-  const inMsgOff20 = 2;
+  // in-msg offset of field 20 = 1 (header only; 253 has no wire bytes) = 1.
+  const inMsgOff20 = 1;
   d2.raw = concat([
     d2.raw.subarray(0, inMsgOff20),
     newRaw20,
@@ -594,13 +593,13 @@ function pass(name) {
 }
 
 // =============================================================================
-// (7) Dirty compressed-timestamp message: the 253 field re-encodes rawValue
-//     (relative seconds) to the same 1-byte form; the rest is byte-identical.
+// (7) Dirty compressed-timestamp message: header-only — the 253 field
+//     contributes no wire bytes; rawValue lives in the header byte.
 // =============================================================================
 {
-  // 2 fields: 253 (u8, size 1, compressed ts) + 20 (u16, size 2), LE, localType 2.
+  // 2 fields: 253 (u32, size 4, header-only compressed ts) + 20 (u16, size 2), LE, localType 2.
   const defFields = [
-    { number: 253, size: 1, baseType: 0x02, baseTypeRaw: 0x02, scale: 1, offset: 0, endianness: 'le', devId: null },
+    { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
     { number: 20, size: 2, baseType: 0x04, baseTypeRaw: 0x04, scale: 1, offset: 0, endianness: 'le', devId: null },
   ];
   const definition = {
@@ -617,13 +616,13 @@ function pass(name) {
     size: 0,
   };
   const fields = [
-    // 253: rawValue = 53 (relative seconds); rawBytes = 0x35 (1-byte form).
-    { index: 0, def: defFields[0], rawBytes: new Uint8Array([0x35]), rawValue: 53, value: null },
+    // 253: header-only — rawValue = timeOffset 5, rawBytes empty (no wire bytes).
+    { index: 0, def: defFields[0], rawBytes: new Uint8Array(0), rawValue: 5, value: null },
     // 20: rawValue 0x0201 LE = 513; rawBytes = 01 02.
     { index: 1, def: defFields[1], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
   ];
   const msg = {
-    raw: new Uint8Array([0x82, 0x35, 0x01, 0x02]),
+    raw: new Uint8Array([0xc5, 0x01, 0x02]),
     offset: 0,
     localType: 2,
     compressedTimestamp: true,
@@ -632,36 +631,35 @@ function pass(name) {
     dirty: true,
   };
   const re = reEncodeDataMessage(msg);
-  // Expected: 0x82 (header: compressed + LE + localType 2) + 35 (253, 53s) + 01 02 (u16 LE 0x0201).
-  const expected = new Uint8Array([0x82, 0x35, 0x01, 0x02]);
-  assert.ok(bytesEqual(re, expected), 'compressed-ts: reEncodeDataMessage matches expected 4-byte sequence (0x82 35 01 02)');
+  // Expected: 0xc5 (header: compressed, localType 2, timeOffset 5) + 01 02 (u16 LE 0x0201).
+  const expected = new Uint8Array([0xc5, 0x01, 0x02]);
+  assert.ok(bytesEqual(re, expected), 'compressed-ts: reEncodeDataMessage matches expected 3-byte sequence (0xc5 01 02)');
   assert.ok(bytesEqual(re, msg.raw), 'compressed-ts: reEncodeDataMessage === msg.raw');
 
-  // Also: a 2-byte compressed-ts (12-bit) form. rawValue 0x0842 = 2114 (≤ 0x0fff).
-  // Layout: byte0 = 0x42, byte1 = ((2114 >> 8) & 0x0f) << 4 = (0x08 & 0x0f) << 4 = 0x80.
-  const def2Fields = [
-    { number: 253, size: 2, baseType: 0x02, baseTypeRaw: 0x02, scale: 1, offset: 0, endianness: 'le', devId: null },
+  // Also: localType 3, timeOffset 31 -> header 0xff, 253 still contributes no bytes.
+  const def3Fields = [
+    { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
     { number: 20, size: 2, baseType: 0x04, baseTypeRaw: 0x04, scale: 1, offset: 0, endianness: 'le', devId: null },
   ];
-  const def2 = { ...definition, localType: 3, fields: def2Fields, developerFields: [] };
-  const f2 = [
-    { index: 0, def: def2Fields[0], rawBytes: new Uint8Array([0x42, 0x80]), rawValue: 0x0842, value: null },
-    { index: 1, def: def2Fields[1], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
+  const def3 = {...definition, localType: 3, fields: def3Fields, developerFields: [] };
+  const f3 = [
+    { index: 0, def: def3Fields[0], rawBytes: new Uint8Array(0), rawValue: 31, value: null },
+    { index: 1, def: def3Fields[1], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
   ];
-  const msg2 = {
-    raw: new Uint8Array([0x83, 0x42, 0x80, 0x01, 0x02]),
+  const msg3 = {
+    raw: new Uint8Array([0xff, 0x01, 0x02]),
     offset: 0,
     localType: 3,
     compressedTimestamp: true,
-    definition: def2,
-    fields: f2,
+    definition: def3,
+    fields: f3,
     dirty: true,
   };
-  const re2 = reEncodeDataMessage(msg2);
-  const expected2 = new Uint8Array([0x83, 0x42, 0x80, 0x01, 0x02]);
-  assert.ok(bytesEqual(re2, expected2), 'compressed-ts (2-byte 12-bit): reEncodeDataMessage matches expected 5-byte sequence');
-  assert.ok(bytesEqual(re2, msg2.raw), 'compressed-ts (2-byte): reEncodeDataMessage === msg2.raw');
-  pass('compressed-ts: dirty 253 re-encodes rawValue (1-byte 7-bit + 2-byte 12-bit) to the same wire; rest byte-identical');
+  const re3 = reEncodeDataMessage(msg3);
+  const expected3 = new Uint8Array([0xff, 0x01, 0x02]);
+  assert.ok(bytesEqual(re3, expected3), 'compressed-ts (localType 3, offset 31): reEncodeDataMessage matches expected 3-byte sequence');
+  assert.ok(bytesEqual(re3, msg3.raw), 'compressed-ts (localType 3): reEncodeDataMessage === msg3.raw');
+  pass('compressed-ts: header-only 253 re-encodes from rawValue into the header; rest byte-identical');
 }
 
 // =============================================================================
@@ -822,9 +820,9 @@ function pass(name) {
   // (10f) Compressed 253 with negative rawValue → RangeError.
   const defTs = {
     number: 253,
-    size: 1,
-    baseType: 0x02,
-    baseTypeRaw: 0x02,
+    size: 4,
+    baseType: 0x06,
+    baseTypeRaw: 0x06,
     scale: 1,
     offset: 0,
     endianness: 'le',
@@ -835,26 +833,39 @@ function pass(name) {
       reEncodeDataMessage({
         localType: 0,
         compressedTimestamp: true,
-        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array([0]), rawValue: -1, value: null }],
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: -1, value: null }],
         definition: { fields: [defTs], developerFields: [] },
-        raw: new Uint8Array([0x80, 0x00]),
+        raw: new Uint8Array([0x80]),
       }),
     RangeError,
     'compressed ts negative rawValue: RangeError'
   );
 
-  // (10g) Compressed 253 (1-byte) with rawValue > 0x7f → RangeError.
+  // (10g) Compressed 253 with rawValue 32 (outside 0..31) → RangeError.
   assert.throws(
     () =>
       reEncodeDataMessage({
         localType: 0,
         compressedTimestamp: true,
-        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array([0x80]), rawValue: 0x100, value: null }],
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: 32, value: null }],
         definition: { fields: [defTs], developerFields: [] },
-        raw: new Uint8Array([0x80, 0x00]),
+        raw: new Uint8Array([0x80]),
       }),
     RangeError,
-    'compressed ts 1-byte overflow: RangeError'
+    'compressed ts rawValue 32 overflow: RangeError'
+  );
+  // (10g) Compressed localType 4 (outside 0..3) → RangeError.
+  assert.throws(
+    () =>
+      reEncodeDataMessage({
+        localType: 4,
+        compressedTimestamp: true,
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: 5, value: null }],
+        definition: { fields: [defTs], developerFields: [] },
+        raw: new Uint8Array([0x80]),
+      }),
+    RangeError,
+    'compressed ts localType 4: RangeError'
   );
 
   // (10h) rawBytes length mismatch → RangeError.

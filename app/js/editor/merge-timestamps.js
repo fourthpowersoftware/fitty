@@ -11,7 +11,6 @@
 // Kernel (wire) symbols the moved code calls (import trace: T39).
 import {
   TIMESTAMP_FIELD_NUMBER, isDataMessage, findRegularField,
-  computeFieldOffsets, applyFieldEdit,
 } from './wire.js';
 
 /** Global message type of time-from-epoch (129) + its local-timestamp field. */
@@ -26,52 +25,14 @@ const TFE_LOCAL_TIMESTAMP_FIELD = 0;
  * @param {*} tsSize the definition's timestamp field `size`
  * @returns {number} 1 | 2 | 3 | 4
  */
-export function normalizeCompressedSize(tsSize) {
-  if (tsSize === 1 || tsSize === 2 || tsSize === 3) return tsSize;
-  return 4;
-}
-
-/**
- * The largest unsigned offset the compressed form's width can carry: 7/12/20
- * bits for the standard 1/2/3-byte forms; 2^(8·size)−1 for the LE fallback
- * (size ≤ 6; beyond that unbounded — Number cannot represent it anyway).
- * @param {number} size normalised form size (normalizeCompressedSize)
- * @returns {number}
- */
-export function compressedOffsetBounds(size) {
-  if (size === 1) return 0x7f;
-  if (size === 2) return 0x0fff;
-  if (size === 3) return 0x0fffff;
-  if (size >= 4 && size <= 6) return Math.pow(256, size) - 1;
-  return Infinity;
-}
-
-/**
- * Pack a relative-seconds offset into the compressed-timestamp wire form —
- * the exact inverse of parser.readCompressedTimestamp and identical to
- * encoder.reEncodeDataMessage's 253 layout: 1 byte = 7-bit seconds; 2 bytes
- * = low byte + high nibble of byte 2; 3 bytes = two low bytes + high nibble
- * of byte 3; otherwise `size` bytes unsigned LE.
- * @param {number} secs non-negative integer offset
- * @param {number} tsSize the definition's timestamp field size
- * @returns {Uint8Array}
- */
-export function packCompressedTimestamp(secs, tsSize) {
-  if (tsSize === 1) {
-    return Uint8Array.of(secs & 0x7f);
+export function packCompressedTimestamp(timeOffset, localType) {
+  if (!Number.isInteger(timeOffset) || timeOffset < 0 || timeOffset > 31) {
+    throw new RangeError(`packCompressedTimestamp: timeOffset must be an integer in [0,31], got ${timeOffset}`);
   }
-  if (tsSize === 2) {
-    return Uint8Array.of(secs & 0xff, ((secs >> 8) & 0x0f) << 4);
+  if (!Number.isInteger(localType) || localType < 0 || localType > 3) {
+    throw new RangeError(`packCompressedTimestamp: localType must be an integer in [0,3], got ${localType}`);
   }
-  if (tsSize === 3) {
-    return Uint8Array.of(secs & 0xff, (secs >> 8) & 0xff, ((secs >> 16) & 0x0f) << 4);
-  }
-  const size = normalizeCompressedSize(tsSize);
-  const out = new Uint8Array(size);
-  for (let b = 0; b < size; b++) {
-    out[b] = Math.floor(secs / Math.pow(256, b)) % 256;
-  }
-  return out;
+  return Uint8Array.of(0x80 | ((localType & 0x03) << 5) | (timeOffset & 0x1f));
 }
 
 /**
@@ -182,7 +143,7 @@ export function renormalizeCompressedTimestamps(fitFile, fromIndex) {
       if (ts !== null) base = ts; // plain 253 / TFE: advance the chain, never rewrite
       continue;
     }
-    const absolute = typeof tsField.value === 'number' && Number.isFinite(tsField.value) ? tsField.value : null;
+    const absolute = typeof tsField.value === 'number' && Number.isFinite(tsField.value)? tsField.value : null;
     if (absolute === null) {
       skipped++;
       warnings.push(`renormalizeCompressedTimestamps: message ${i} (localType ${msg.localType}) has an unresolvable compressed timestamp (the parser could not resolve it) — bytes left untouched`);
@@ -193,43 +154,25 @@ export function renormalizeCompressedTimestamps(fitFile, fromIndex) {
       warnings.push(`renormalizeCompressedTimestamps: message ${i} (localType ${msg.localType}) — no chain base before it; bytes left untouched`);
       continue;
     }
-    const tsDef = msg.definition.fields.find((f) => f.number === TIMESTAMP_FIELD_NUMBER);
-    const tsSize = Number.isInteger(tsDef.size) && tsDef.size > 0 ? tsDef.size : 0;
-    if (tsSize === 0) {
-      // Non-standard (the parser already warns on such definitions): the
-      // applyFieldEdit splice cannot target a size-0 field — leave + warn.
-      skipped++;
-      warnings.push(`renormalizeCompressedTimestamps: message ${i} (localType ${msg.localType}) has a non-standard timestamp field size (0) — bytes left untouched`);
-      continue;
-    }
-    const size = normalizeCompressedSize(tsSize);
-    const newOffset = absolute - base;
-    const maxOffset = compressedOffsetBounds(size);
-    if (newOffset < 0 || newOffset > maxOffset) {
+    const delta = absolute - base;
+    if (delta < 0 || delta > 31) {
       throw new RangeError(
-        `renormalizeCompressedTimestamps: message ${i} (localType ${msg.localType}) would need a compressed timestamp offset of ${newOffset} (absolute ${absolute}, chain base ${base}) — outside the ${size}-byte form's unsigned range [0, ${maxOffset}]; FIT compressed offsets are unsigned, so this message list is unrepresentable`
+        `renormalizeCompressedTimestamps: message ${i} (localType ${msg.localType}) would need a compressed timestamp delta of ${delta} (absolute ${absolute}, chain base ${base}) — outside [0, 31]; FIT compressed offsets are unsigned, so this message list is unrepresentable`
       );
     }
-    if (newOffset !== tsField.rawValue) {
-      const { offsets, total } = computeFieldOffsets(msg);
-      if (total !== msg.raw.length) {
-        throw new RangeError(`renormalizeCompressedTimestamps: message ${i} layout is inconsistent (field walk ends at ${total} bytes, raw is ${msg.raw.length}); refusing`);
-      }
-      plan.push({
-        index: i,
-        msg,
-        field: tsField,
-        newRaw: packCompressedTimestamp(newOffset, tsSize),
-        newRawValue: newOffset,
-        decoded: absolute, // the resolved absolute is UNCHANGED — only the offset moves
-      });
+    const newOffset = absolute & 0x1f;
+    if (newOffset!== tsField.rawValue) {
+      plan.push({ index: i, msg, field: tsField, newOffset, decoded: absolute });
     }
     base = absolute; // the resolved absolute becomes the next message's base
   }
 
   // --- PHASE 2: apply (validated in phase 1; applyFieldEdit cannot throw) ---
   for (const p of plan) {
-    applyFieldEdit(fitFile, p.index, p.field, p.newRaw, p.newRawValue, p.decoded);
+    p.msg.raw[0] = 0x80 | ((p.msg.localType & 0x03) << 5) | (p.newOffset & 0x1f);
+    p.field.rawValue = p.newOffset;
+    p.field.rawBytes = new Uint8Array(0);
+    p.msg.dirty = true;
   }
 
   return { changed: plan.length, skipped, warnings };

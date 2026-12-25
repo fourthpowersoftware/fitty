@@ -116,7 +116,7 @@ export function computeFieldOffsets(msg) {
     offsets.push(pos);
     let size;
     if (compressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = Number.isInteger(fdef.size) && fdef.size > 0 ? fdef.size : 4;
+      size = 0;
     } else {
       size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
     }

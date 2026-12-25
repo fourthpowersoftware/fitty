@@ -149,13 +149,21 @@ export function reEncodeDataMessage(msg) {
   // would corrupt the output. T13 edits never modify the header byte, so
   // `msg.raw[0]` is the original byte.
   let headerByte;
-  if (msg.raw && typeof msg.raw.length === 'number' && msg.raw.length >= 1) {
+  if (effectiveCompressed) {
+    const tsIndex = def.fields.indexOf(tsDef);
+    const tsEntry = Array.isArray(msg.fields)? msg.fields[tsIndex] : null;
+    const tsRawValue = tsEntry? tsEntry.rawValue : undefined;
+    if (!Number.isInteger(msg.localType) || msg.localType < 0 || msg.localType > 3) {
+      throw new RangeError(`reEncodeDataMessage: compressed timestamp localType must be an integer in [0,3], got ${msg.localType}`);
+    }
+    if (!Number.isInteger(tsRawValue) || tsRawValue < 0 || tsRawValue > 31) {
+      throw new RangeError(`reEncodeDataMessage: compressed timestamp rawValue must be an integer in [0,31], got ${tsRawValue}`);
+    }
+    headerByte = 0x80 | ((msg.localType & 0x03) << 5) | (tsRawValue & 0x1f);
+  } else if (msg.raw && typeof msg.raw.length === 'number' && msg.raw.length >= 1) {
     headerByte = msg.raw[0];
   } else {
-    // Fallback for a manually-constructed message without msg.raw: reconstruct
-    // from the message's flags. (A parse-produced message always has msg.raw.)
-    const archBits = def.endianness === 'be' ? 0x40 : 0x00;
-    headerByte = (compressedFlag ? DATA_COMPRESSED_TS_BIT : 0) | archBits | (msg.localType & 0x0f);
+    headerByte = msg.localType & 0x0f;
   }
 
   // --- compute the total message length (walk, mirroring parseDataMessage)
@@ -163,7 +171,7 @@ export function reEncodeDataMessage(msg) {
   for (const fdef of def.fields) {
     let size;
     if (effectiveCompressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = Number.isInteger(fdef.size) && fdef.size > 0 ? fdef.size : 4;
+      size = 0;
     } else {
       size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
     }
@@ -200,7 +208,7 @@ export function reEncodeDataMessage(msg) {
     }
     let size;
     if (effectiveCompressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = Number.isInteger(fdef.size) && fdef.size > 0 ? fdef.size : 4;
+      size = 0;
     } else {
       size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
     }
@@ -211,38 +219,6 @@ export function reEncodeDataMessage(msg) {
       // pre-set dirty flag on an unedited field).
       continue;
     }
-    if (effectiveCompressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      // Re-encode the relative seconds offset per the parser's
-      // readCompressedTimestamp layout. `field.rawValue` is the decoded
-      // seconds (a Number). For sizes 1/2/3 the layout masks high bits of
-      // the upper byte(s) to zero (7/12/20-bit forms); for other sizes the
-      // parser falls back to a size-byte unsigned LE seconds offset.
-      const secs = field.rawValue;
-      if (!Number.isInteger(secs) || secs < 0) {
-        throw new RangeError(
-          `reEncodeDataMessage: compressed timestamp rawValue must be a non-negative integer, got ${secs}`
-        );
-      }
-      if (fdef.size === 1) {
-        if (secs > 0x7f) throw new RangeError(`reEncodeDataMessage: compressed ts (1-byte) out of range: ${secs} > 0x7f`);
-        out[pos] = secs & 0x7f;
-      } else if (fdef.size === 2) {
-        if (secs > 0x0fff) throw new RangeError(`reEncodeDataMessage: compressed ts (2-byte) out of range: ${secs} > 0x0fff`);
-        out[pos] = secs & 0xff;
-        out[pos + 1] = ((secs >> 8) & 0x0f) << 4; // high nibble only
-      } else if (fdef.size === 3) {
-        if (secs > 0x0fffff) throw new RangeError(`reEncodeDataMessage: compressed ts (3-byte) out of range: ${secs} > 0x0fffff`);
-        out[pos] = secs & 0xff;
-        out[pos + 1] = (secs >> 8) & 0xff;
-        out[pos + 2] = ((secs >> 16) & 0x0f) << 4; // high nibble only
-      } else {
-        // Non-standard size: parser reads `size` bytes as unsigned LE.
-        // Mirror that: emit the value as `size`-byte unsigned LE.
-        for (let b = 0; b < size; b++) {
-          out[pos + b] = (secs >> (8 * b)) & 0xff;
-        }
-      }
-    } else {
       // Non-253 field (or 253 in a non-effective-compressed message):
       // emit `field.rawBytes` unchanged. The length must match `size`.
       const rb = field.rawBytes;
@@ -252,7 +228,6 @@ export function reEncodeDataMessage(msg) {
         );
       }
       out.set(rb, pos);
-    }
     pos += size;
   }
 
