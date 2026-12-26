@@ -306,6 +306,9 @@ export function recalcSummary(summaryMesg, recordMesgs, options = {}) {
       const src = index.get(suffix);
       if (!src) continue;
       const v = src.field.value;
+      if (typeof v === 'number' &&!Number.isFinite(v)) {
+        throw new RangeError(`recalcSummary: non-finite record value for field ${src.field.def.number}, got ${v}`);
+      }
       if (typeof v === 'number' && Number.isFinite(v)) {
         values.push(v);
         if (source === null) source = src;
@@ -319,7 +322,11 @@ export function recalcSummary(summaryMesg, recordMesgs, options = {}) {
       if (source !== null && source.accumulated) {
         // T29 amendment: the source record field is a cumulative counter
         // (profile `isAccumulated`) — reduce as last − baseline, never sum.
-        const baseline = baselines[source.number] ?? 0;
+        const rawBaseline = baselines[source.number];
+        if (rawBaseline!== undefined && rawBaseline!== null && (typeof rawBaseline!== 'number' ||!Number.isFinite(rawBaseline))) {
+          throw new RangeError(`recalcSummary: baseline for field ${source.number} must be a finite number, got ${rawBaseline}`);
+        }
+        const baseline = rawBaseline?? 0;
         result = values[values.length - 1] - baseline;
       } else {
         let s = 0;
@@ -343,13 +350,27 @@ export function recalcSummary(summaryMesg, recordMesgs, options = {}) {
     }
 
     // SPEC §7 rule 5: write back through the summary field's own scale/offset.
-    const scale = typeof info.scale === 'number' && info.scale !== 0 ? info.scale : 1;
-    const offset = typeof info.offset === 'number' ? info.offset : 0;
+    if (!Number.isFinite(result)) {
+      throw new RangeError(`recalcSummary: computed result is non-finite, got ${result}`);
+    }
+    const scale = typeof info.scale === 'number' && info.scale!== 0? info.scale : 1;
+    const offset = typeof info.offset === 'number'? info.offset : 0;
     const rawFloat = (result + offset) * scale;
-
-    const baseType = typeof field.def.baseType === 'number' ? field.def.baseType : null;
-    const size = Number.isInteger(field.def.size) && field.def.size > 0 ? field.def.size : 0;
+    if (!Number.isFinite(rawFloat)) {
+      throw new RangeError(`recalcSummary: computed raw value is non-finite, got ${rawFloat}`);
+    }
+    const baseType = typeof field.def.baseType === 'number'? field.def.baseType : null;
+    const size = field.def.size;
     if (baseType === null || size === 0) continue; // not an encodable numeric target → untouched
+    const EXPECTED_SIZE = {
+      [BT_ENUM]: 1, [BT_SINT8]: 1, [BT_UINT8]: 1, [BT_UINT8Z]: 1, 0x0d: 1,
+      [BT_SINT16]: 2, [BT_UINT16]: 2, [BT_UINT16Z]: 2,
+      [BT_SINT32]: 4, [BT_UINT32]: 4, [BT_UINT32Z]: 4, [BT_FLOAT32]: 4,
+      [BT_FLOAT64]: 8, [BT_SINT64]: 8, [BT_UINT64]: 8, [BT_UINT64Z]: 8,
+    };
+    if (EXPECTED_SIZE[baseType]!== undefined && (!Number.isInteger(size) || size!== EXPECTED_SIZE[baseType])) {
+      throw new RangeError(`recalcSummary: field ${field.def.number} has size ${size}, expected ${EXPECTED_SIZE[baseType]} for base type 0x${baseType.toString(16).padStart(2, '0')}`);
+    }
 
     let raw;
     if (baseType === BT_FLOAT32 || baseType === BT_FLOAT64) {

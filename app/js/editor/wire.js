@@ -456,17 +456,32 @@ export function checkIntWireValue(baseType, raw) {
  * @throws {RangeError}
  */
 export function check64WireValue(baseType, raw) {
-  if (!Number.isInteger(raw)) {
-    throw new RangeError(`editor: wire value must be an integer (base 0x${baseType.toString(16).padStart(2, '0')}), got ${raw}`);
+  if (baseType!== BT_SINT64 && baseType!== BT_UINT64 && baseType!== BT_UINT64Z) {
+    throw new RangeError(`editor: check64WireValue called with unknown 64-bit base type 0x${Number(baseType).toString(16).padStart(2, '0')}`);
+  }
+  let value;
+  if (typeof raw === 'bigint') {
+    value = raw;
+  } else if (typeof raw ==='string') {
+    const trimmed = raw.trim();
+    if (!/^[+-]?\d+$/.test(trimmed)) {
+      throw new RangeError(`editor: 64-bit wire value must be a decimal integer string, got ${JSON.stringify(raw)}`);
+    }
+    value = BigInt(trimmed);
+  } else if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) {
+      throw new RangeError(`editor: 64-bit wire value must be a safe integer, got ${raw}`);
+    }
+    value = BigInt(raw);
+  } else {
+    throw new RangeError(`editor: 64-bit wire value must be a bigint, decimal integer string, or safe-integer number, got ${typeof raw}`);
   }
   if (baseType === BT_SINT64) {
-    if (raw < -MAX_ABS_64 || raw > MAX_ABS_64) {
-      throw new RangeError(`editor: sint64 wire value must be a safe integer (|v| ≤ 2^53 − 1), got ${raw}`);
+    if (value < -9223372036854775808n || value > 9223372036854775807n) {
+      throw new RangeError(`editor: sint64 wire value out of range [-2^63, 2^63 - 1], got ${value}`);
     }
-    return BigInt(raw);
+  } else if (value < 0n || value > 18446744073709551615n) {
+    throw new RangeError(`editor: ${baseType === BT_UINT64? 'uint64' : 'uint64z'} wire value out of range [0, 2^64 - 1], got ${value}`);
   }
-  if (raw < 0 || raw > MAX_ABS_64) {
-    throw new RangeError(`editor: ${baseType === BT_UINT64 ? 'uint64' : 'uint64z'} wire value must be a safe integer in [0, 2^53 − 1], got ${raw}`);
-  }
-  return BigInt(raw);
+  return value;
 }

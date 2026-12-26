@@ -122,8 +122,14 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
       throw new RangeError(`setField: field ${fieldNumber} (string) requires a string value, got ${typeof value}`);
     }
     raw = value;
+  } else if (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z) {
+    // 64-bit values are exact wire values: accept a bigint, decimal-integer
+    // string, or safe-integer number; delegate validation/range to
+    // check64WireValue before any scale/offset math. Scale/offset are NOT
+    // applied to 64-bit values.
+    raw = check64WireValue(bt, value);
   } else {
-    if (typeof value !== 'number') {
+    if (typeof value!== 'number') {
       throw new RangeError(`setField: field ${fieldNumber} (base 0x${bt.toString(16).padStart(2, '0')}) requires a numeric value, got ${typeof value}`);
     }
     if (!Number.isFinite(value)) {
@@ -139,11 +145,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
           `setField: value ${value} does not map to an integer wire value for field ${fieldNumber} (raw would be ${scaled})`
         );
       }
-      if (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z) {
-        raw = check64WireValue(bt, rounded);
-      } else {
-        raw = checkIntWireValue(bt, rounded);
-      }
+      raw = checkIntWireValue(bt, rounded);
     }
   }
 
@@ -151,7 +153,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
   writeWireValue(newRaw, 0, bt, raw, endianness, size);
   const newRawValue = readBack(bt, newRaw, endianness);
   const invalid = isInvalidSentinel(bt, newRawValue, newRaw, endianness);
-  const decoded = invalid? null : bt === BT_STRING? newRawValue : (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z)? Number(newRawValue) / scale - offset : newRawValue / scale - offset;
+  const decoded = invalid? null : bt === BT_STRING? newRawValue : (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z)? newRawValue : newRawValue / scale - offset;
 
   applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, decoded);
   return msg;

@@ -113,7 +113,7 @@ export function buildEditableRows(dataMessage, fitFile = null) {
       if (edit.kind ==='string') {
         inputValue = f && typeof f.value ==='string'? f.value : '';
       } else {
-        inputValue = f && typeof f.value === 'number' && Number.isFinite(f.value)? String(f.value) : '';
+        inputValue = f && typeof f.value === 'bigint'? String(f.value) : f && typeof f.value === 'number' && Number.isFinite(f.value)? String(f.value) : '';
       }
     }
     output.push({
@@ -168,14 +168,31 @@ export function trySetField(fitFile, msgIndex, fieldNumber, kind, text) {
   if (kind === 'string') {
     value = typeof text === 'string' ? text : '';
   } else {
-    if (typeof text !== 'string' || text.trim() === '') {
+    if (typeof text!=='string' || text.trim() === '') {
       return { ok: false, error: 'enter a value first' };
     }
-    const n = Number(text);
-    if (!Number.isFinite(n)) {
-      return { ok: false, error: `not a number: "${text}"` };
+    let target = null;
+    try {
+      const msg = fitFile && fitFile.messages? fitFile.messages[msgIndex] : undefined;
+      if (msg && Array.isArray(msg.fields)) {
+        target = msg.fields.find((f) =>!f.developer && f.def && f.def.number === fieldNumber)?? null;
+      }
+    } catch {
+      target = null;
     }
-    value = n;
+    if (target && (target.def.baseType === 0x0e || target.def.baseType === 0x0f || target.def.baseType === 0x10)) {
+      const trimmed = text.trim();
+      if (!/^[+-]?\d+$/.test(trimmed)) {
+        return { ok: false, error: `not a number: "${text}"` };
+      }
+      value = BigInt(trimmed);
+    } else {
+      const n = Number(text);
+      if (!Number.isFinite(n)) {
+        return { ok: false, error: `not a number: "${text}"` };
+      }
+      value = n;
+    }
   }
   try {
     setField(fitFile, msgIndex, fieldNumber, value);

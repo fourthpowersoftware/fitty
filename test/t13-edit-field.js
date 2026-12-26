@@ -500,12 +500,12 @@ function pass(name) {
   // uint64 (10): 12345678901234 → LE F2 2F CE 73 3A 0B 00 00
   setField(fit, IDX_DATA0, 10, 12345678901234);
   assert.deepEqual(Array.from(fieldByNum(msg, 10).rawBytes), [0xf2, 0x2f, 0xce, 0x73, 0x3a, 0x0b, 0x00, 0x00], 'synthetic: uint64 12345678901234 → LE F2 2F CE 73 3A 0B 00 00');
-  assert.equal(fieldByNum(msg, 10).value, 12345678901234, 'synthetic: uint64 value round-trips');
+  assert.equal(fieldByNum(msg, 10).value, 12345678901234n, 'synthetic: uint64 value round-trips');
 
   // sint64 (11): −12345678901234 → LE 0E D0 31 8C C5 F4 FF FF
   setField(fit, IDX_DATA0, 11, -12345678901234);
   assert.deepEqual(Array.from(fieldByNum(msg, 11).rawBytes), [0x0e, 0xd0, 0x31, 0x8c, 0xc5, 0xf4, 0xff, 0xff], 'synthetic: sint64 −12345678901234 → LE 0E D0 31 8C C5 F4 FF FF');
-  assert.equal(fieldByNum(msg, 11).value, -12345678901234, 'synthetic: sint64 value round-trips');
+  assert.equal(fieldByNum(msg, 11).value, -12345678901234n, 'synthetic: sint64 value round-trips');
 
   // string (12): "abc" → 61 62 63 00 00
   setField(fit, IDX_DATA0, 12, 'abc');

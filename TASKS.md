@@ -10,10 +10,11 @@ Index of the array / compressed-timestamp work, Milestones 1–6.
 | 4 | Complete | This handoff note: tasks/milestone-4-robustness.md — save gate, plain-array parse, 64-bit precision, derivation time-axis validation. Verification: 31/31. |
 | 5 | Complete | This handoff note: tasks/milestone-5-bit-packed.md — bit-packed component expansion wiring. Verification: 32/32 unit + 4/4 e2e. |
 | 6 | Complete | This handoff note: tasks/milestone-6-edit-guards.md — edit-path corruption guards. Verification: 33/33 unit + 4/4 e2e. |
+| 7 | Complete | This handoff note: tasks/milestone-7-64bit-editor-parity.md — 64-bit editor parity. Verification: 34/34 unit + 4/4 e2e. |
 
 ## Current state
 
-- Milestone 6 is complete.
-- Milestones 1–6 complete.
-- Next is Milestone 7 (64-bit editor parity).
+- Milestone 7 is complete.
+- Milestones 1–7 complete.
+- Next is Milestone 8 (parse/display robustness).
 - Worktree to be committed clean.
