@@ -39,20 +39,82 @@ function readBigInt64(bytes, offset, endian) {
 }
 
 /**
- * Decode a FIT null-terminated 7-bit string from raw bytes (stops at the first
- * 0x00). Used for base-type 0x07 (string) fields.
+ * Decode a base-type 0x07 (string) field from its whole raw byte block as
+ * UTF-8, splitting on NUL (0x00) separators and discarding trailing empty
+ * segments only. Zero remaining segments yield "", one yields a scalar
+ * string, and multiple yield an array of strings.
  *
  * @param {Uint8Array} bytes
- * @returns {string}
+ * @returns {string|string[]}
  */
 function decodeFitString(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) {
-    const c = bytes[i] & 0x7f;
-    if (c === 0x00) break;
-    s += String.fromCharCode(c);
+  const text = new TextDecoder('utf-8').decode(bytes);
+  const parts = text.split('\0');
+  while (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0];
+  return parts;
+}
+
+/** Width in bytes of a fixed-width base type, or null for string/unknown. */
+function baseTypeWidth(bt) {
+  switch (bt) {
+    case 0x00: // enum
+    case 0x01: // sint8
+    case 0x02: // uint8
+    case 0x0a: // uint8z
+    case 0x0d: // byte
+      return 1;
+    case 0x03: // sint16
+    case 0x04: // uint16
+    case 0x0b: // uint16z
+      return 2;
+    case 0x05: // sint32
+    case 0x06: // uint32
+    case 0x0c: // uint32z
+    case 0x08: // float32
+      return 4;
+    case 0x09: // float64
+    case 0x0e: // sint64
+    case 0x0f: // uint64
+    case 0x10: // uint64z
+      return 8;
+    default:
+      return null;
   }
-  return s;
+}
+
+/** Decode one numeric/enum element of base type `bt` at `offset` in `bytes`. */
+function decodeElement(bt, bytes, offset, endian) {
+  switch (bt) {
+    case 0x00: // enum
+    case 0x02: // uint8
+    case 0x0a: // uint8z
+      return readU8(bytes, offset);
+    case 0x01: // sint8
+      return readSInt8(bytes, offset);
+    case 0x04: // uint16
+    case 0x0b: // uint16z
+      return readU16(bytes, offset, endian);
+    case 0x03: // sint16
+      return readI16(bytes, offset, endian);
+    case 0x06: // uint32
+    case 0x0c: // uint32z
+      return readU32(bytes, offset, endian);
+    case 0x05: // sint32
+      return readI32(bytes, offset, endian);
+    case 0x08: // float32
+      return readFloat32(bytes, offset, endian);
+    case 0x09: // float64
+      return readFloat64(bytes, offset, endian);
+    case 0x0f: // uint64
+    case 0x10: // uint64z
+      return Number(readBigUint64(bytes, offset, endian));
+    case 0x0e: // sint64
+      return Number(readBigInt64(bytes, offset, endian));
+    default:
+      return null;
+  }
 }
 
 /**
@@ -143,80 +205,60 @@ export function decodeFieldValue(messageType, def, rawBytes) {
   const endian = def.endianness;
   const bt = def.baseType;
   const len = rawBytes.length;
-  let rawValue = null;
-  let isNumeric = false;
-  let isString = false;
 
-  switch (bt) {
-    case 0x00: // enum (1 byte)
-    case 0x02: // uint8
-    case 0x0a: // uint8z
-      if (len >= 1) { rawValue = readU8(rawBytes, 0); isNumeric = true; }
-      break;
-    case 0x01: // sint8
-      if (len >= 1) { rawValue = readSInt8(rawBytes, 0); isNumeric = true; }
-      break;
-    case 0x04: // uint16
-    case 0x0b: // uint16z
-      if (len >= 2) { rawValue = readU16(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x03: // sint16
-      if (len >= 2) { rawValue = readI16(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x06: // uint32
-    case 0x0c: // uint32z
-      if (len >= 4) { rawValue = readU32(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x05: // sint32
-      if (len >= 4) { rawValue = readI32(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x08: // float32
-      if (len >= 4) { rawValue = readFloat32(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x09: // float64
-      if (len >= 8) { rawValue = readFloat64(rawBytes, 0, endian); isNumeric = true; }
-      break;
-    case 0x0f: // uint64
-    case 0x10: // uint64z
-      if (len >= 8) { rawValue = Number(readBigUint64(rawBytes, 0, endian)); isNumeric = true; }
-      break;
-    case 0x0e: // sint64
-      if (len >= 8) { rawValue = Number(readBigInt64(rawBytes, 0, endian)); isNumeric = true; }
-      break;
-    case 0x07: // string
-      rawValue = decodeFitString(rawBytes);
-      isString = true;
-      break;
-    case 0x0d: // byte (developer/byte data — keep raw)
-      rawValue = rawBytes;
-      break;
-    default:
-      // Unknown base type → keep raw bytes (permissive, SPEC §8).
-      rawValue = rawBytes;
-      break;
+  if (bt === 0x07) { // string
+    const decoded = decodeFitString(rawBytes);
+    return { rawValue: decoded, value: decoded };
   }
 
-  let value;
-  if (isString) {
-    value = rawValue;
-  } else if (rawValue === rawBytes) {
-    // Non-numeric raw byte array (byte / unknown types): value === rawValue.
-    value = rawValue;
-  } else if (isNumeric && typeof rawValue === 'number') {
+  if (bt === 0x0d) { // byte (developer/byte data — keep raw)
+    // [non-contract] fallback: a multi-byte all-0xFF byte field is treated
+    // as unset (value null) while rawValue keeps the raw bytes; individual
+    // 0xFF bytes are never nulled per element.
+    const allFF = len > 1 && [...rawBytes].every((b) => b === 0xff);
+    return { rawValue: rawBytes, value: allFF? null : rawBytes };
+  }
+
+  const width = baseTypeWidth(bt);
+  if (width === null) {
+    // Unknown base type → keep raw bytes (permissive, SPEC §8).
+    return { rawValue: rawBytes, value: rawBytes };
+  }
+
+  // Numeric/enum types.
+  if (len === 0 || len % width!== 0) {
+    return { rawValue: null, value: null };
+  }
+
+  const info = getFieldInfo(messageType, def.number);
+  const scale = info && typeof info.scale === 'number'? info.scale : 1;
+  const off = info && typeof info.offset === 'number'? info.offset : 0;
+
+  if (len === width) {
+    const rawValue = decodeElement(bt, rawBytes, 0, endian);
     if (isInvalidRawValue(bt, rawValue, rawBytes, endian)) {
-      // Raw value is the FIT "invalid" sentinel for this base type: the field
-      // is "not set". The reference decoder maps it to null — value
-      // is null; rawValue/rawBytes are kept so the editor can re-derive.
-      value = null;
-    } else {
-      const info = getFieldInfo(messageType, def.number);
-      const scale = info && typeof info.scale === 'number' ? info.scale : 1;
-      const off = info && typeof info.offset === 'number' ? info.offset : 0;
-      value = (rawValue / scale) - off;
+      // Raw value is the FIT "invalid" sentinel: the field is "not set".
+      return { rawValue, value: null };
     }
-  } else {
-    value = rawValue;
+    return { rawValue, value: (rawValue / scale) - off };
   }
 
-  return { rawValue, value };
+  const count = len / width;
+  const rawValue = new Array(count);
+  const value = new Array(count);
+  let anyValid = false;
+  for (let i = 0; i < count; i++) {
+    const slice = rawBytes.subarray(i * width, (i + 1) * width);
+    const elemRaw = decodeElement(bt, rawBytes, i * width, endian);
+    rawValue[i] = elemRaw;
+    if (isInvalidRawValue(bt, elemRaw, slice, endian)) {
+      value[i] = null;
+    } else {
+      anyValid = true;
+      value[i] = (elemRaw / scale) - off;
+    }
+  }
+  // [non-contract] fallback: when every element is invalid, the whole field
+  // is reported as unset (value null) while rawValue keeps the raw array.
+  return { rawValue, value: anyValid? value : null };
 }

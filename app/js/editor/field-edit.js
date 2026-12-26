@@ -24,6 +24,45 @@ import {
  */
 const INTEGER_TOLERANCE = 1e-9;
 
+/** Width in bytes of a known fixed-width base type, or null if unknown. */
+function baseTypeWidth(bt) {
+  switch (bt) {
+    case BT_ENUM:
+    case BT_UINT8:
+    case BT_SINT8:
+    case BT_UINT8Z:
+    case 0x0d: // byte
+      return 1;
+    case BT_SINT16:
+    case BT_UINT16:
+    case BT_UINT16Z:
+      return 2;
+    case BT_SINT32:
+    case BT_UINT32:
+    case BT_UINT32Z:
+    case BT_FLOAT32:
+      return 4;
+    case BT_FLOAT64:
+    case BT_SINT64:
+    case BT_UINT64:
+    case BT_UINT64Z:
+      return 8;
+    default:
+      return null;
+  }
+}
+
+/** Refuse edits to multi-element/array (or non-multiple-size) fixed-width fields. */
+function assertNotMultiElement(op, fieldNumber, msgIndex, def, size) {
+  if (def.baseType === BT_STRING) return;
+  const width = baseTypeWidth(def.baseType);
+  if (width!== null && size!== width) {
+    throw new RangeError(
+      `${op}: field ${fieldNumber} in message ${msgIndex} is a multi-element/array field (size ${size} is not the single-element width ${width} for base type 0x${def.baseType.toString(16).padStart(2, '0')}); refusing to edit multi-element fields`
+    );
+  }
+}
+
 /**
  * Set one field's value in a data message and mark exactly that message
  * dirty.
@@ -67,6 +106,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
       `setField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 1/2/3-byte relative offset, not a full value (T13 limitation)`
     );
   }
+  assertNotMultiElement('setField', fieldNumber, msgIndex, def, size);
   const endianness = def.endianness;
   if (endianness !== 'le' && endianness !== 'be') {
     throw new RangeError(`setField: field ${fieldNumber} in message ${msgIndex} has no usable endianness (${String(endianness)})`);
@@ -150,6 +190,7 @@ export function deleteField(fitFile, msgIndex, fieldNumber) {
       `deleteField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 1/2/3-byte relative offset, not a full value (T13 limitation)`
     );
   }
+  assertNotMultiElement('deleteField', fieldNumber, msgIndex, def, size);
   const endianness = def.endianness;
   if (endianness !== 'le' && endianness !== 'be') {
     throw new RangeError(`deleteField: field ${fieldNumber} in message ${msgIndex} has no usable endianness (${String(endianness)})`);
