@@ -103,7 +103,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
   }
   if (msg.compressedTimestamp === true && def.number === TIMESTAMP_FIELD_NUMBER) {
     throw new RangeError(
-      `setField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 1/2/3-byte relative offset, not a full value (T13 limitation)`
+      `setField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 5-bit header offset, not a full value (T13 limitation)`
     );
   }
   assertNotMultiElement('setField', fieldNumber, msgIndex, def, size);
@@ -189,7 +189,7 @@ export function deleteField(fitFile, msgIndex, fieldNumber) {
   }
   if (msg.compressedTimestamp === true && def.number === TIMESTAMP_FIELD_NUMBER) {
     throw new RangeError(
-      `deleteField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 1/2/3-byte relative offset, not a full value (T13 limitation)`
+      `deleteField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 5-bit header offset, not a full value (T13 limitation)`
     );
   }
   assertNotMultiElement('deleteField', fieldNumber, msgIndex, def, size);

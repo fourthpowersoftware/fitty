@@ -22,8 +22,10 @@ import { decodeFieldValue } from './values.js';
 // header framing, raw field values, component expansion, scale/offset application)
 // ===========================================================================
 // A data message header byte: bit 7 = compressed-timestamp, bits 6–5 =
-// architecture (0 LE / 1 BE), bits 0–3 = local message type. Bit 6 is CLEAR
-// for data messages (bit 6 set = a definition message, handled by T06).
+// architecture (0 LE / 1 BE) for plain headers, bits 0–3 = local message
+// type. For compressed headers (bit 7 set) bits 6–5 are the local type and
+// bits 0–4 are the 5-bit time offset, with no architecture field. Bit 6 set
+// with bit 7 clear is a definition message, handled by T06.
 const COMPRESSED_TS_BIT = 0x80;
 /** Right-shift to reach the architecture field (bits 6–5). */
 const ARCH_SHIFT = 5;
@@ -129,10 +131,10 @@ export function readCompressedTimestamp(bytes, offset, tsFieldSize, warnings) {
  * The caller must supply the matching `definition` (from T06
  * `parseDefinitionMessage`) for this message's localType. Fields are decoded in
  * wire order using the definition's field list. A compressed-timestamp message
- * stores a relative seconds offset in the `timestamp` (253) field (1/2/3 bytes
- * per the definition's timestamp field size) instead of the full field; it is
- * resolved to an absolute epoch time against `ctx.timeFromEpoch` — the BASE
- * timestamp for this message (see below).
+ * carries a 5-bit relative seconds offset in header bits 0–4; its `timestamp`
+ * (253) field consumes 0 payload bytes and is resolved to an absolute epoch
+ * time against `ctx.timeFromEpoch` — the BASE timestamp for this message
+ * (see below).
  *
  * Trailing developer-field data (when the definition carries a developer block)
  * is consumed so the caller's position stays aligned; it is kept as raw bytes

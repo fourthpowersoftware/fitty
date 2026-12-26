@@ -94,11 +94,8 @@ export function findRegularField(msg, fieldNumber) {
  * parseDataMessage's walk exactly:
  *   pos starts at 1 (after the 1-byte message header);
  *   each regular field consumes its definition `size` bytes, except the 253
- *   field of a compressed-timestamp message, which consumes
- *   (size > 0 ? size : 4) bytes — the 1/2/3-byte relative-offset form per
- *   the definition's timestamp field size (non-standard sizes fall back to
- *   `size` bytes, or 4 when size is not a positive integer, exactly like
- *   readCompressedTimestamp);
+ *   field of a compressed-timestamp message, which consumes 0 bytes;
+ *   the 5-bit time offset lives in header bits 0-4, not in the payload;
  *   the trailing developer block comes after, each dev field consuming its
  *   `size` bytes.
  * @param {object} msg a data message.

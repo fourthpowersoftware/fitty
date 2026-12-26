@@ -1,8 +1,8 @@
 /**
  * FIT message / base-type name tables — DATA ONLY, exported RAW.
  *
- * Moved unchanged from app/js/profile.js (T42, REFACTOR.md §8.3). The objects
- * are intentionally UNFROZEN here: profile.js freezes them into the frozen
+ * Moved unchanged from app/js/profile.js (T42, REFACTOR.md §8.3). These are
+ * raw table definitions: profile.js deep-freezes them into the deep-frozen
  * singleton exports __messageNames / __baseTypeNames (§13 gotcha — freezing
  * inside this module would drift from the facade contract).
  *

@@ -2,8 +2,8 @@
  * FIT field info table ((messageType, fieldNumber) -> field descriptor) —
  * DATA ONLY, exported RAW.
  *
- * Moved unchanged from app/js/profile.js (T42, REFACTOR.md §8.3). The object
- * is intentionally UNFROZEN here: profile.js freezes it into the frozen
+ * Moved unchanged from app/js/profile.js (T42, REFACTOR.md §8.3). This is a
+ * raw table definition: profile.js deep-freezes it into the deep-frozen
  * singleton export __fieldInfo (§13 gotcha — see names.js for the same note).
  *
  * Provenance: derived from the FIT profile (v21.222); the `isAccumulated`

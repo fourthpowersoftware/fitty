@@ -79,9 +79,10 @@ const TIMESTAMP_FIELD_NUMBER = 253;
  *   +1  regular fields, in `definition.fields` order:
  *         - field 253 of an EFFECTIVE compressed-timestamp message
  *           (compressedTimestamp flag set AND the definition has a 253 field)
- *           → re-encode `field.rawValue` (relative seconds) using the
- *             `readCompressedTimestamp` byte layout (1/2/3 bytes, or the
- *             parser's LE u32 fallback for non-standard sizes).
+ *           → rebuild the header byte as
+ *             `0x80 | ((localType & 3) << 5) | (rawValue & 0x1f)` from
+ *             `field.rawValue` (the 5-bit time offset) and emit 0 bytes
+ *             for field 253.
  *         - field 253 NOT in an effective compressed message (the
  *           message's compressedTimestamp flag is clear) → emit `rawBytes`
  *             unchanged (a plain 4-byte epoch seconds).
@@ -101,14 +102,12 @@ const TIMESTAMP_FIELD_NUMBER = 253;
  * byte-identical to `msg.raw` for a parse-then-edit flow.
  *
  * Why `rawValue` is the source of truth for an effective compressed 253:
- * the parser stores the relative seconds as `field.rawValue` (a Number) and
- * the wire bytes as `field.rawBytes`; after a T13 edit the 253 field is
+ * the parser stores the 5-bit time offset as `field.rawValue` (a Number)
+ * and the wire bytes as `field.rawBytes`; after a T13 edit the 253 field is
  * NOT editable (setField throws RangeError on it), so its rawBytes remain
- * the original. We re-encode from `rawValue` so that the re-encoding logic
- * is independent of the exact raw-bytes layout (the byte layout is derived
- * from `tsField.size`, matching the parser). For an unedited compressed
- * message this yields the same bytes as the original (the parser's
- * `readCompressedTimestamp` decoded `rawValue` from those same bytes).
+ * the original. We rebuild the header byte from `rawValue` and emit 0
+ * payload bytes for field 253. For an unedited compressed message this
+ * yields the same header byte as the original.
  *
  * @param {object} msg a DataMessage (SPEC §5.4):
  *   `{ raw, offset, localType, compressedTimestamp, definition, fields, dirty }`

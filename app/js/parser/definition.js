@@ -106,13 +106,9 @@ export function isDefinitionMessageByte(byte) {
  *          numDevFields u8, then numDevFields × ( number u8, size u8, index u8 )
  * ```
  *
- * **Divergence from SPEC §6.3 (documented, intentional):** the project's SPEC says
- * each field is followed by `scale (i8) + offset (i32)` in the binary and that
- * developer fields are flagged by `number & 0x20`. Neither matches the reference
- * FIT-profile reference or the sample file: the binary carries **no** scale/offset, and the
- * developer block is a separate trailing section flagged by **bit 5 of the header
- * byte**. Per SPEC §5.3 ("Match the FIT profile reference and the sample file") we follow
- * the FIT profile reference. `scale`/`offset` are filled from the T04 profile
+ * This layout now matches SPEC §6.3 as corrected: the binary carries **no**
+ * scale/offset, and the developer block is a separate trailing section flagged
+ * by **bit 5 of the header byte**. `scale`/`offset` are filled from the T04 profile
  * (`getFieldInfo(messageType, number)`) and are `null` for unknown or bit-packed
  * fields (the profile stores those as non-scalar, so T04 emitted null).
  *

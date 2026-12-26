@@ -12,10 +12,11 @@ Index of the array / compressed-timestamp work, Milestones 1–6.
 | 6 | Complete | This handoff note: tasks/milestone-6-edit-guards.md — edit-path corruption guards. Verification: 33/33 unit + 4/4 e2e. |
 | 7 | Complete | This handoff note: tasks/milestone-7-64bit-editor-parity.md — 64-bit editor parity. Verification: 34/34 unit + 4/4 e2e. |
 | 8 | Complete | This handoff note: tasks/milestone-8-parse-display-robustness.md — parse/display robustness. Verification: 35/35 unit + 4/4 e2e. |
+| 9 | Complete | This handoff note: tasks/milestone-9-spec-code-drift-ui-editability.md — SPEC §6.2–6.4 reconciliation, multi-element editability, profile deep-freeze. Verification: 36/36 unit + 4/4 e2e. |
 
 ## Current state
 
-- Milestone 8 is complete.
-- Milestones 1–8 complete.
-- Next is Milestone 9 (SPEC.md §6.2–6.4 drift, stale comments, `fieldEditability` multi-element disable, profile freeze/JSDoc).
+- Milestone 9 is complete.
+- Milestones 1–9 complete.
+- Next is Milestone 10 (lap/dataprofile robustness).
 - Worktree to be committed clean.

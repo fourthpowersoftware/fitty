@@ -144,13 +144,14 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 
 // typedef FieldDef  (from a definition message)
 {
-  number: number;            // field number (may carry the 0x20 dev-data bit)
+  number: number;            // field number (no 0x20 dev bit; developer fields are a trailing block)
   size: number;              // 0 = variable-length (strings / arrays)
-  baseType: number;
-  scale: number | null;      // i8
-  offset: number | null;     // i32; < 8 ⇒ bit-packed, value is a bit offset
+  baseType: number;          // low 5 bits of the wire baseType byte (see baseTypeRaw)
+  baseTypeRaw?: number;      // full wire byte, if retained
+  scale: number | null;      // profile-filled, not a wire byte; null when unknown
+  offset: number | null;     // profile-filled, not a wire byte; null when unknown
   endianness: 'le' | 'be';   // inherited from the definition's architecture
-  devId: { vendor: number; index: number } | null; // set when number & 0x20
+  devId: null;               // always null (reserved; developer fields are separate)
 }
 
 // typedef FieldData  (a decoded value inside a DataMessage)
@@ -178,21 +179,30 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 - `dataSize` must equal `fileLength − headerSize − 2` (file CRC). Mismatch ⇒ warning, still attempt parse.
 
 ### 6.2 Message header bytes (data messages)
-- **bit 7** — 0 = normal data message, 1 = **compressed timestamp**.
-- **bits 6–5** — architecture (0 = little-endian, 1 = big-endian).
-- **bits 0–3** — local message type (0–15).
+- **Plain data header** (bit 7 clear, bit 6 clear):
+  - **bits 6–5** — architecture (0 = little-endian, 1 = big-endian).
+  - **bits 0–3** — local message type (0–15).
+- **Compressed header** (bit 7 set, any bit 6):
+  - **bits 6–5** — local message type (0..3).
+  - **bits 0–4** — 5-bit time offset.
+  - There is **no architecture field** in a compressed header.
+- Bit 6 set with bit 7 clear is a **definition message**, not a data message.
 
 ### 6.3 Definition message
-- Header byte = `0x40 | localType` (bit 6 set identifies a definition).
-- Following: architecture/reserved byte, `messageType` (u16, endian per architecture), `numFields` (u8), then `numFields` × field definitions.
-- **Field definition:** `number` (u8), `size` (u8), `baseType` (u8). If `number & 0x20` (dev-data bit) is set, the field is **developer data** and is followed by `vendor` (u16) + `index` (u8) with no scale/offset. Otherwise `scale` (i8) + `offset` (i32) follow.
+- Header byte = `0x40 | localType` with bit 7 clear; **bit 5 = developer block present**.
+- Following: reserved (1 byte), architecture (1 byte), `messageType` (u16 per architecture), `numFields` (u8), then `numFields` × field definitions.
+- **Field definition:** `number` (u8), `size` (u8), `baseType` (u8) — 3 bytes each, with **no scale/offset bytes** (`baseType` = low 5 bits of the wire byte).
+- Developer block iff bit 5 is set: `numDevFields` (u8), then `(number, size, index)` triples.
+- `scale`/`offset` come from profile lookup, and are `null` when unknown.
 
 ### 6.4 Compressed timestamp headers
-When a data message's header byte has bit 7 set, its payload is a compact timestamp relative to the file's `time-from-epoch` message:
-- **1-byte** (7-bit): seconds & 0x7F.
-- **3-byte**: 1 low + 2 high + 1 reserved.
-- **12-bit** (2-byte low + 4-bit high): profile 2.0.
-The parser must recognize which form from the associated definition's timestamp field `size`, and the encoder must reproduce it. (The FIT profile reference throws on compressed-timestamp data messages — our implementation must *support* them per Constraint 6, so verify behaviour against the reference and the sample file.)
+HEADER-ONLY Garmin model:
+- The 5-bit time offset lives in header bits 0–4; the local type is in bits 6–5.
+- Field 253 consumes **0 payload bytes**.
+- Resolve against the previous timestamp: `prevLow = prev % 32`, `base = prev - prevLow`, `value = offset >= prevLow? base + offset : base + 32 + offset`.
+- No finite prior timestamp → value `null` plus a warning.
+- A compressed header with no 253 field in its definition → payload decodes normally, plus a warning.
+- The encoder rebuilds the header as `0x80 | ((localType & 3) << 5) | (rawValue & 0x1f)` and emits 0 bytes for field 253.
 
 ### 6.5 Bit-packed fields
 A `FieldDef` with `offset < 8` (and `size == 1`) is bit-packed: `offset` is a **bit offset** within a shared byte. `buffer.readBits(byte, bitOffset, numBits, endian)` extracts it.

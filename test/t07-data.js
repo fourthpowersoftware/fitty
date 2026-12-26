@@ -6,7 +6,7 @@
 //   3. synthetic LE record — little-endian multi-byte reads
 //   4. size-0 (variable-length) field
 //   5. string field (base-type 0x07)
-//   6. compressed timestamps (1/2/3 byte) + TFE resolution + fallback
+//   6. header-only compressed timestamps (5-bit offset) + TFE resolution + fallback
 //   7. bit-packed component expansion (LSB-first)
 //   8. error handling (every malformed input throws RangeError)
 //   9. the real sample file — walked end-to-end (4538 data messages, 4398

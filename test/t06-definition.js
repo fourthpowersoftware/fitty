@@ -21,13 +21,10 @@
  *      and developer-field tuples); the parser's decode is checked against
  *      the pin field-by-field, with independent sanity checks on the offsets.
  *
- * NOTE on the SPEC §6.3 divergence: the project's SPEC says scale (i8) +
- * offset (i32) follow each field in the binary and developer fields are
- * flagged by number & 0x20. The actual FIT binary (and the sample file) do
- * not do this — the binary carries no scale/offset (they come from the
- * profile) and the developer block is a separate trailing section flagged by
- * bit 5 of the header byte. Per SPEC §5.3 we follow the observed protocol
- * behaviour; this test asserts that behaviour.
+ * NOTE: SPEC §6.3 now describes this layout — the binary carries no
+ * scale/offset (they come from the profile) and the developer block is a
+ * separate trailing section flagged by bit 5 of the header byte. This test
+ * asserts that behaviour.
  *
  * Uses stdlib node:assert/strict only. Exits non-zero on any failure.
  */

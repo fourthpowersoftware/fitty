@@ -185,7 +185,8 @@ console.log('T19 — Web UI: editing (pure helpers)');
 
 // --- (2) fieldEditability: branch matrix --------------------------------------
 {
-  const num = (bt, num = 5, extra = {}) => ({ def: { number: num, size: 2, baseType: bt, endianness: 'le', ...extra } });
+  const widths = { 0x00: 1, 0x01: 1, 0x02: 1, 0x0a: 1, 0x03: 2, 0x04: 2, 0x0b: 2, 0x05: 4, 0x06: 4, 0x08: 4, 0x0c: 4, 0x09: 8, 0x0e: 8, 0x0f: 8, 0x10: 8 };
+  const num = (bt, num = 5, extra = {}) => ({ def: { number: num, size: widths[bt]?? 2, baseType: bt, endianness: 'le',...extra } });
   const plain = { compressedTimestamp: false };
 
   assert.deepEqual(fieldEditability(plain, { isDeveloper: true, def: num(0x02) }),

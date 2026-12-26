@@ -18,12 +18,13 @@ const TFE_MESSAGE_TYPE = 129;
 const TFE_LOCAL_TIMESTAMP_FIELD = 0;
 
 /**
- * The effective wire size of a compressed-timestamp form: 1/2/3 per the
- * definition's timestamp field size; the parser's 4-byte unsigned-LE fallback
- * for any other size (readCompressedTimestamp). Size 0 (non-standard, the
- * parser already warns) normalises to 4 as well.
- * @param {*} tsSize the definition's timestamp field `size`
- * @returns {number} 1 | 2 | 3 | 4
+ * Build the single header byte for a compressed-timestamp data message:
+ * `0x80 | ((localType & 3) << 5) | (timeOffset & 0x1f)`. The time offset is
+ * the 5-bit value in header bits 0-4 (0..31) and the local type occupies
+ * bits 6-5 (0..3); field 253 consumes 0 payload bytes.
+ * @param {number} timeOffset 5-bit time offset, 0..31
+ * @param {number} localType local message type, 0..3
+ * @returns {Uint8Array} single-element array holding the header byte
  */
 export function packCompressedTimestamp(timeOffset, localType) {
   if (!Number.isInteger(timeOffset) || timeOffset < 0 || timeOffset > 31) {

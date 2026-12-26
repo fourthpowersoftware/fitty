@@ -35,7 +35,7 @@
  *      (u16 0x1234 → 12 34, u32 0x0A0B0C0D → 0A 0B 0C 0D).
  *   7. Synthetic compressed-timestamp message: a NON-timestamp field (20) is
  *      editable; the timestamp field (253) throws RangeError (its wire form
- *      is a 1/2/3-byte relative offset).
+ *      is a 5-bit offset in the header byte).
  *   8. Synthetic message with a developer block: editing a dev-block-only
  *      field number (7) throws RangeError; a regular field with the same
  *      number still works; the dev bytes stay untouched.

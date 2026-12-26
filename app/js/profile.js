@@ -2,13 +2,13 @@
  * Minimal FIT profile lookups — accessor module (facade; T42, REFACTOR.md
  * D2/§6/§8.3). The raw tables live in app/js/profile/:
  *
- *   profile/names.js      MESSAGE_NAMES, BASE_TYPE_NAMES (raw, unfrozen)
- *   profile/field-info.js FIELD_INFO              (raw, unfrozen)
+ *   profile/names.js      MESSAGE_NAMES, BASE_TYPE_NAMES (raw table definitions)
+ *   profile/field-info.js FIELD_INFO              (raw table definition)
  *
- * This module keeps the three lookup functions AND the frozen singleton
- * exports (__messageNames / __baseTypeNames / __fieldInfo): the
- * Object.freeze() calls stay HERE — the frozen singletons are the contract,
- * never freeze inside the table modules (§13).
+ * This module keeps the three lookup functions AND the deep-frozen singleton
+ * exports (__messageNames / __baseTypeNames / __fieldInfo): the deep-freeze
+ * stays HERE — the deep-frozen singletons are the contract, never freeze
+ * inside the table modules (§13).
  *
  * Contract: every lookup returns null (never throws) for unknown input, so
  * the parser can fall back to generic / hex display.
@@ -53,7 +53,7 @@ export function getBaseTypeName(baseType) {
  *
  * @param {number} messageType
  * @param {number} fieldNumber
- * @returns {{name: string, unit: string|null, scale: number|null, offset: number|null, baseType: number, isAccumulated?: boolean}|null}
+ * @returns {({name: string, unit: string|null, scale: number|null, offset: number|null, baseType: number, isAccumulated?: boolean}|{name: string, unit: string|null, baseType: number, components: Array, bits: Array, scale: Array, offset: Array})|null}
  */
 export function getFieldInfo(messageType, fieldNumber) {
   const msg = FIELD_INFO[messageType];
@@ -61,7 +61,18 @@ export function getFieldInfo(messageType, fieldNumber) {
   return msg[fieldNumber] ?? null;
 }
 
-// Read-only exports of the raw tables, for tests and for the parser to enumerate.
-export const __messageNames = Object.freeze(MESSAGE_NAMES);
-export const __baseTypeNames = Object.freeze(BASE_TYPE_NAMES);
-export const __fieldInfo = Object.freeze(FIELD_INFO);
+// Deep-freeze helper: freezes the value and every nested object/array
+// (e.g. packed components/bits/scale/offset arrays) recursively.
+function deepFreeze(value) {
+  if (value && typeof value === 'object' &&!Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const nested of Object.values(value)) deepFreeze(nested);
+  }
+  return value;
+}
+
+// Read-only, deep-frozen exports of the raw tables, for tests and for the
+// parser to enumerate.
+export const __messageNames = deepFreeze(MESSAGE_NAMES);
+export const __baseTypeNames = deepFreeze(BASE_TYPE_NAMES);
+export const __fieldInfo = deepFreeze(FIELD_INFO);

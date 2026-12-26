@@ -23,7 +23,7 @@ import { buildInspectorGroups } from './inspector.js';
  *   - developer (trailing dev-block) field → not editable (raw only, SPEC §8);
  *   - size-0 (variable-length) field → not editable;
  *   - field 253 of a compressed-timestamp message → not editable (its wire
- *     form is a 1/2/3-byte relative offset);
+ *     form is a 5-bit offset in the header byte, not a payload value);
  *   - base type 0x0d (byte) or unknown (≥ 0x11) → not editable (raw only);
  *   - no usable endianness ('le'/'be') → not editable;
  *   - base 0x07 (string) → kind 'string'; every other writable base → 'number'.
@@ -61,6 +61,22 @@ export function fieldEditability(msg, field) {
   }
   if (bt === 0x0d) {
     return { editable: false, reason: 'byte (0x0d) field is raw-only', kind: 'none' };
+  }
+  if (bt!== 0x07) {
+    const widths = {
+      0x00: 1, 0x01: 1, 0x02: 1, 0x0a: 1,
+      0x03: 2, 0x04: 2, 0x0b: 2,
+      0x05: 4, 0x06: 4, 0x08: 4, 0x0c: 4,
+      0x09: 8, 0x0e: 8, 0x0f: 8, 0x10: 8,
+    };
+    const width = widths[bt];
+    if (width!== undefined && size!== width) {
+      return {
+        editable: false,
+        reason:'multi-element/array field (size'+ size +'is not the single-element width'+ width +'for base type 0x' + bt.toString(16) + ')',
+        kind: 'none',
+      };
+    }
   }
   if (bt === 0x07) return { editable: true, reason: null, kind: 'string' };
   return { editable: true, reason: null, kind: 'number' };

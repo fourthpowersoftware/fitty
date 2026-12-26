@@ -86,7 +86,7 @@ import {
 // Atomicity: every failure mode throws before any mutation (plan phase) or
 // rolls the target message back AND re-inserts the deleted siblings before
 // rethrowing. An unrepresentable compressed offset (negative or wider than
-// the 1/2/3-byte form — e.g. an effective-compressed record sitting BETWEEN
+// the 5-bit header form — e.g. an effective-compressed record sitting BETWEEN
 // the target and the run's new end timestamp) rejects the whole merge.
 
 /**

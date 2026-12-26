@@ -27,8 +27,8 @@
  *                                                     byte-for-byte.
  *   8. Developer-data field                          → def bit 5 set + dev block; 1
  *      warning; dev bytes preserved raw; byte-for-byte.
- *   9. 12-bit compressed timestamp + multiple        → def ts field size 2 → 12-bit
- *      time-from-epoch messages (T23 chain: last     form; TFE 5000 then 4000 → the
+ *   9. Header-only compressed timestamp + multiple  → header 5-bit offset;
+ *      time-from-epoch messages (T23 chain: last     TFE 5000 then 4000 → the
  *      timestamp wins)                              record resolves against the
  *                                                     chain base 4000 (last TFE),
  *                                                     value 4000+3906=7906.
