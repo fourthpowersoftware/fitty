@@ -149,6 +149,21 @@ for (const msgNum of COVERAGE) {
     // exactly the five documented keys, plus the OPTIONAL `isAccumulated` flag
     // (T29 — cumulative counter/odometer, present only when true)
     const keys = Object.keys(f).sort();
+    if (msgNum === 20 && (fnum === "8" || fnum === "28")) {
+      assert.deepEqual(keys, ["baseType", "bits", "components", "name", "offset", "scale", "unit"],
+        `field ${msgNum}.${fnum} packed keys`);
+      ok(Array.isArray(f.components) && Array.isArray(f.bits) && Array.isArray(f.scale) && Array.isArray(f.offset),
+        `field ${msgNum}.${fnum} components/bits/scale/offset are arrays`);
+      ok(f.bits.length === f.components.length, `field ${msgNum}.${fnum} bits length matches components`);
+      ok(f.scale.length === f.components.length, `field ${msgNum}.${fnum} scale length matches components`);
+      ok(f.offset.length === f.components.length, `field ${msgNum}.${fnum} offset length matches components`);
+      ok(f.scale.every((v) => typeof v === "number" && Number.isFinite(v)), `field ${msgNum}.${fnum} scale is a finite-number array`);
+      ok(f.offset.every((v) => typeof v === "number" && Number.isFinite(v)), `field ${msgNum}.${fnum} offset is a finite-number array`);
+      ok(typeof f.name === "string" && f.name.length > 0, `field ${msgNum}.${fnum} name is a non-empty string`);
+      ok(f.unit === null || typeof f.unit === "string", `field ${msgNum}.${fnum} unit is string|null`);
+      ok(validBaseTypes.has(f.baseType), `field ${msgNum}.${fnum} baseType ${f.baseType} is a known id`);
+      continue;
+    }
     const coreKeys = ["baseType", "name", "offset", "scale", "unit"];
     if (keys.length === 6) {
       assert.deepEqual(keys, ["baseType", "isAccumulated", "name", "offset", "scale", "unit"],
@@ -668,6 +683,8 @@ for (const [msgNum, fields] of Object.entries(EXPECTED_FIELDS)) {
     pinnedFieldCount++;
   }
 }
+expectedFieldInfo[20][8] = { name: "compressedSpeedDistance", unit: "m/s", baseType: 0x0d, components: [6, 5], bits: [12, 12], scale: [100, 16], offset: [0, 0] };
+expectedFieldInfo[20][28] = { name: "compressedAccumulatedPower", unit: "watts", baseType: 0x04, components: [29], bits: [16], scale: [1], offset: [0] };
 assert.deepEqual(__fieldInfo, expectedFieldInfo,
   "field-info table must equal the static pin (FIT profile v21.222) exactly");
 checks++;

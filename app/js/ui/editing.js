@@ -11,7 +11,7 @@
  */
 
 import { setField, deleteField, recalcSession, recalcLap, recordsInScopeCount } from '../editor.js';
-import { buildInspectorData } from './inspector.js';
+import { buildInspectorGroups } from './inspector.js';
 
 
 // --- T19: field editing (pure, Node-testable) ---------------------------------
@@ -84,33 +84,49 @@ export function fieldEditability(msg, field) {
  * @throws {TypeError} when dataMessage is not an object with a fields array.
  */
 export function buildEditableRows(dataMessage, fitFile = null) {
-  if (!dataMessage || typeof dataMessage !== 'object' || !Array.isArray(dataMessage.fields)) {
+  if (!dataMessage || typeof dataMessage!== 'object' ||!Array.isArray(dataMessage.fields)) {
     throw new TypeError('buildEditableRows: a data message (object with a fields[] array) is required');
   }
-  const rows = buildInspectorData(dataMessage, fitFile);
-  return dataMessage.fields.map((f, i) => {
-    const base = rows[i] || { name: 'field 0x??', raw: '', value: '—', unit: '' };
+  const groups = buildInspectorGroups(dataMessage, fitFile);
+  const output = [];
+  for (const group of groups) {
+    const f = group.field;
+    if (group.packed) {
+      const isNullPackedRow = group.rows.length === 1 && group.rows[0].value === 'not set';
+      group.rows.forEach((row, j) => {
+        output.push({
+        ...row,
+          fieldNumber: group.fieldNumbers[j],
+          editable: false,
+          reason: isNullPackedRow? 'bit-packed field (display only)' : 'bit-packed component (display only)',
+          inputKind: null,
+          inputValue: null,
+        });
+      });
+      continue;
+    }
+    const base = group.rows[0] || { name: 'field 0x??', raw: '', value: '—', unit: '' };
     const edit = fieldEditability(dataMessage, f || { def: null });
-    const fieldNumber = f && f.def && Number.isInteger(f.def.number) ? f.def.number : null;
+    const fieldNumber = f && f.def && Number.isInteger(f.def.number)? f.def.number : null;
     let inputValue = null;
     if (edit.editable) {
-      if (edit.kind === 'string') {
-        inputValue = f && typeof f.value === 'string' ? f.value : '';
+      if (edit.kind ==='string') {
+        inputValue = f && typeof f.value ==='string'? f.value : '';
       } else {
-        inputValue = f && typeof f.value === 'number' && Number.isFinite(f.value) ? String(f.value) : '';
+        inputValue = f && typeof f.value === 'number' && Number.isFinite(f.value)? String(f.value) : '';
       }
     }
-    return {
-      ...base,
+    output.push({
+   ...base,
       fieldNumber,
       editable: edit.editable,
       reason: edit.reason,
-      inputKind: edit.editable ? edit.kind : null,
+      inputKind: edit.editable? edit.kind : null,
       inputValue,
-    };
-  });
+    });
+  }
+  return output;
 }
-
 /**
  * Pure cursor clamp/step for the inspector's message navigation (T19).
  * `current` is clamped to [0, total−1] (non-integer → 0), moved by `dir`

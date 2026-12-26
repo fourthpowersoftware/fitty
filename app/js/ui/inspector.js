@@ -11,6 +11,8 @@
 
 import { getFieldInfo } from '../profile.js';
 import { bytesToHex, hex2 } from './format.js';
+import { expandBitPackedComponents } from '../parser.js';
+import { readBits } from '../buffer.js';
 
 
 // --- T12: field inspector (pure, Node-testable) -----------------------------
@@ -138,18 +140,143 @@ function resolveDeveloperUnit(fitFile, developerDataIndex, fieldNumber) {
  * @returns {object[]} rows, in wire order.
  * @throws {TypeError} when dataMessage is not an object with a fields array.
  */
-export function buildInspectorData(dataMessage, fitFile = null) {
-  if (!dataMessage || typeof dataMessage !== 'object' || !Array.isArray(dataMessage.fields)) {
+function isValidComponentDefinition(info) {
+  if (!info ||!Array.isArray(info.components) ||!Array.isArray(info.bits)
+      ||!Array.isArray(info.scale) ||!Array.isArray(info.offset)) {
+    return false;
+  }
+  const n = info.components.length;
+  if (n === 0 || info.bits.length!== n || info.scale.length!== n || info.offset.length!== n) {
+    return false;
+  }
+  return info.components.every((dest) => Number.isInteger(dest))
+    && info.bits.every((bits) => Number.isInteger(bits) && bits > 0)
+    && info.scale.every((scale) => typeof scale === 'number' && Number.isFinite(scale) && scale!== 0)
+    && info.offset.every((offset) => typeof offset === 'number' && Number.isFinite(offset));
+}
+
+function extractBytePacked(rawBytes, bits) {
+  const totalBits = bits.reduce((sum, value) => sum + value, 0);
+  if (!rawBytes || typeof rawBytes.length!== 'number' || rawBytes.length < Math.ceil(totalBits / 8)) {
+    throw new RangeError('inspector: insufficient bytes for bit-packed field');
+  }
+  const extracted = [];
+  let bitPosition = 0;
+  for (const chunkBits of bits) {
+    let value = 0;
+    let taken = 0;
+    while (taken < chunkBits) {
+      const byteIndex = bitPosition >> 3;
+      const bitOffset = bitPosition & 7;
+      const take = Math.min(chunkBits - taken, 8 - bitOffset);
+      const chunk = readBits(rawBytes[byteIndex], bitOffset, take, 'le');
+      value |= chunk << taken;
+      taken += take;
+      bitPosition += take;
+    }
+    extracted.push(value);
+  }
+  return extracted;
+}
+
+function extractPackedRawValues(f, info) {
+  if (info.baseType === 0x0d) {
+    return extractBytePacked(f.rawBytes, info.bits);
+  }
+  const parent = (typeof f.rawValue === 'number' && Number.isFinite(f.rawValue))
+   ? f.rawValue
+    : (typeof f.value === 'number' && Number.isFinite(f.value)? f.value : null);
+  if (parent === null) throw new RangeError('inspector: no finite parent value for bit-packed field');
+  const result = expandBitPackedComponents(parent, {
+    components: info.components.map((dest, i) => ({ fieldNumber: dest, bits: info.bits[i], scale: 1, offset: 0 })),
+  });
+  if (!Array.isArray(result) || result.length!== info.components.length ||!result.every((entry) => entry && typeof entry.rawValue === 'number' && Number.isFinite(entry.rawValue))) {
+    throw new RangeError('inspector: unexpected bit-packed expansion result');
+  }
+  return result.map((entry) => entry.rawValue);
+}
+
+function updateAccumulationFromRawValues(state, messageType, info, rawValues) {
+  info.components.forEach((dest, i) => {
+    const destInfo = getFieldInfo(messageType, dest);
+    if (!destInfo || destInfo.isAccumulated!== true) return;
+    const extracted = rawValues[i];
+    if (typeof extracted!== 'number' ||!Number.isFinite(extracted)) return;
+    const key = `${messageType}:${dest}`;
+    const entry = state.get(key);
+    if (!entry) {
+      state.set(key, { prevExtracted: extracted, accumulatedRaw: extracted });
+      return;
+    }
+    const modulus = 2 ** info.bits[i];
+    const delta = (((extracted - entry.prevExtracted) % modulus) + modulus) % modulus;
+    entry.accumulatedRaw += delta;
+    entry.prevExtracted = extracted;
+  });
+}
+
+function isDestinationOfPackedField(messageType, fieldNumber) {
+  for (let candidate = 0; candidate <= 0xff; candidate++) {
+    const info = getFieldInfo(messageType, candidate);
+    if (isValidComponentDefinition(info) && info.components.includes(fieldNumber)) return true;
+  }
+  return false;
+}
+
+function applyFieldToAccumulationState(state, messageType, f) {
+  if (!f || typeof f!== 'object' ||!f.def || f.isDeveloper || messageType == null) return;
+  const info = getFieldInfo(messageType, f.def.number);
+  if (isValidComponentDefinition(info) && f.value!== null) {
+    let rawValues;
+    try {
+      rawValues = extractPackedRawValues(f, info);
+    } catch {
+      return;
+    }
+    if (Array.isArray(rawValues) && rawValues.length === info.components.length) {
+      updateAccumulationFromRawValues(state, messageType, info, rawValues);
+    }
+    return;
+  }
+  if (f.value!== null && isDestinationOfPackedField(messageType, f.def.number)) {
+    state.delete(`${messageType}:${f.def.number}`);
+  }
+}
+
+function buildAccumulationState(dataMessage, fitFile) {
+  const state = new Map();
+  if (!fitFile || typeof fitFile!== 'object' ||!Array.isArray(fitFile.messages)) return state;
+  const targetIndex = fitFile.messages.indexOf(dataMessage);
+  if (targetIndex < 0) return state;
+  for (let i = 0; i < targetIndex; i++) {
+    const msg = fitFile.messages[i];
+    if (!msg || typeof msg!== 'object' ||!Array.isArray(msg.fields)) continue;
+    const messageType = msg.definition && Number.isInteger(msg.definition.messageType)
+     ? msg.definition.messageType : null;
+    if (messageType == null) continue;
+    for (const field of msg.fields) applyFieldToAccumulationState(state, messageType, field);
+  }
+  return state;
+}
+
+export function buildInspectorGroups(dataMessage, fitFile = null) {
+  if (!dataMessage || typeof dataMessage!== 'object' ||!Array.isArray(dataMessage.fields)) {
     throw new TypeError('buildInspectorData: a data message (object with a fields[] array) is required');
   }
   const messageType =
     dataMessage.definition && Number.isInteger(dataMessage.definition.messageType)
-      ? dataMessage.definition.messageType
+     ? dataMessage.definition.messageType
       : null;
+  const state = buildAccumulationState(dataMessage, fitFile);
 
   return dataMessage.fields.map((f) => {
-    if (!f || typeof f !== 'object' || !f.def) {
-      return { name: 'field 0x??', raw: '', value: '—', unit: '' };
+    if (!f || typeof f!== 'object' ||!f.def) {
+      return {
+        field: f || null,
+        rows: [{ name: 'field 0x??', raw: '', value: '—', unit: '' }],
+        fieldNumbers: [null],
+        packed: false,
+      };
     }
 
     const raw = bytesToHex(f.rawBytes);
@@ -157,16 +284,76 @@ export function buildInspectorData(dataMessage, fitFile = null) {
     if (f.isDeveloper) {
       const vendor = resolveDeveloperVendor(fitFile, f.def.index);
       return {
-        name: `vendor:0x${vendor.toString(16).toUpperCase().padStart(4, '0')} index ${f.def.index}`,
-        raw,
-        value: '—', // developer data is never decoded (raw only)
-        unit: resolveDeveloperUnit(fitFile, f.def.index, f.def.number),
+        field: f,
+        rows: [{
+          name: `vendor:0x${vendor.toString(16).toUpperCase().padStart(4, '0')} index ${f.def.index}`,
+          raw,
+          value: '—', // developer data is never decoded (raw only)
+          unit: resolveDeveloperUnit(fitFile, f.def.index, f.def.number),
+        }],
+        fieldNumbers: [Number.isInteger(f.def.number)? f.def.number : null],
+        packed: false,
       };
     }
 
-    const info = messageType != null ? getFieldInfo(messageType, f.def.number) : null;
-    const name = info && info.name ? info.name : `field 0x${hex2(f.def.number)}`;
-    const unit = info && typeof info.unit === 'string' ? info.unit : '';
-    return { name, raw, value: inspectorValue(f.value), unit };
+    const info = messageType!= null? getFieldInfo(messageType, f.def.number) : null;
+
+    if (isValidComponentDefinition(info)) {
+      if (f.value === null) {
+        const name = info.name? info.name : `field 0x${hex2(f.def.number)}`;
+        const unit = typeof info.unit ==='string'? info.unit : '';
+        return {
+          field: f,
+          rows: [{ name, raw, value: 'not set', unit }],
+          fieldNumbers: [f.def.number],
+          packed: true,
+        };
+      }
+      let rawValues = null;
+      try {
+        const extracted = extractPackedRawValues(f, info);
+        if (Array.isArray(extracted) && extracted.length === info.components.length
+            && extracted.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+          rawValues = extracted;
+        }
+      } catch {
+        rawValues = null;
+      }
+      if (rawValues) {
+        updateAccumulationFromRawValues(state, messageType, info, rawValues);
+        const rows = info.components.map((dest, i) => {
+          const destInfo = getFieldInfo(messageType, dest);
+          const name = destInfo && destInfo.name? destInfo.name : `field 0x${hex2(dest)}`;
+          const unit = destInfo && typeof destInfo.unit ==='string'? destInfo.unit : '';
+          let base = rawValues[i];
+          if (destInfo && destInfo.isAccumulated === true) {
+            const entry = state.get(`${messageType}:${dest}`);
+            if (entry) base = entry.accumulatedRaw;
+          }
+          const displayValue = base / info.scale[i] - info.offset[i];
+          if (!Number.isFinite(displayValue)) {
+            throw new RangeError('inspector: non-finite packed component value');
+          }
+          return { name, raw, value: inspectorValue(displayValue), unit };
+        });
+        return { field: f, rows, fieldNumbers: [...info.components], packed: true };
+      }
+      // Fall through to the normal single-row rendering on any extraction problem.
+    } else if (messageType!= null) {
+      applyFieldToAccumulationState(state, messageType, f);
+    }
+
+    const name = info && info.name? info.name : `field 0x${hex2(f.def.number)}`;
+    const unit = info && typeof info.unit ==='string'? info.unit : '';
+    return {
+      field: f,
+      rows: [{ name, raw, value: inspectorValue(f.value), unit }],
+      fieldNumbers: [f.def.number],
+      packed: false,
+    };
   });
+}
+
+export function buildInspectorData(dataMessage, fitFile = null) {
+  return buildInspectorGroups(dataMessage, fitFile).flatMap((group) => group.rows);
 }

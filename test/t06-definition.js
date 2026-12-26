@@ -88,7 +88,8 @@ ok(isDefinitionMessageByte(0x23) === false, "0x23 (dev bit + local 3, no def bit
 
 // 2a. Big-endian record (20) definition, localType 3, three fields.
 //     Field 253 (timestamp, uint32), field 2 (altitude, uint16, scale 5/offset
-//     500), field 8 (compressedSpeedDistance, byte, bit-packed → null/null).
+//     500), field 8 (compressedSpeedDistance, byte, parallel-array scale
+//     [100, 16] / offset [0, 0]).
 const beDef = new Uint8Array([
   0x43, 0x00, 0x01, 0x00, 0x14, 0x03, // hdr, reserved, arch BE, msg 20 (BE), 3 fields
   0xfd, 0x04, 0x86, // (253, 4, 0x86) timestamp uint32
@@ -119,7 +120,7 @@ assert.deepEqual(
     fields: [
       { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x86, scale: 1, offset: 0, endianness: "be", devId: null },
       { number: 2, size: 2, baseType: 0x04, baseTypeRaw: 0x84, scale: 5, offset: 500, endianness: "be", devId: null },
-      { number: 8, size: 1, baseType: 0x0d, baseTypeRaw: 0x0d, scale: null, offset: null, endianness: "be", devId: null },
+      { number: 8, size: 1, baseType: 0x0d, baseTypeRaw: 0x0d, scale: [100, 16], offset: [0, 0], endianness: "be", devId: null },
     ],
     developerFields: [],
     size: 15,
@@ -128,8 +129,8 @@ assert.deepEqual(
   "synthetic big-endian record definition decodes exactly (incl. profile scale/offset)"
 );
 checks += 10; // localType, reserved, arch, endian, msgType, numFields, 3×(scale/offset), size, offset
-// The bit-packed field (number 8) must have null scale AND null offset.
-ok(beParsed.fields[2].scale === null && beParsed.fields[2].offset === null, "bit-packed field → null scale + offset");
+// The parallel-array field (number 8) must carry scale [100, 16] AND offset [0, 0].
+ok(JSON.stringify(beParsed.fields[2].scale) === JSON.stringify([100, 16]) && JSON.stringify(beParsed.fields[2].offset) === JSON.stringify([0, 0]), "field 8 → parallel-array scale [100, 16] + offset [0, 0]");
 // raw must be the exact 15 bytes, an independent copy.
 assert.deepEqual([...beParsed.raw], [...beDef], "BE: raw slice equals the source bytes");
 ok(beParsed.raw !== beDef, "BE: raw is a copy, not the same buffer");
