@@ -67,8 +67,40 @@ export function finitePowerSamples(records) {
  * @param {object[]} records record (20) data messages, file order
  * @returns {number|null}
  */
+// Validation: present-but-bad numeric power/timestamp values throw
+// RangeError rather than being skipped as holes; retained samples
+// must be strictly increasing in timestamp.
+function assertValidPowerAndTimestamp(records) {
+  if (!Array.isArray(records)) return;
+  for (const rec of records) {
+    if (!rec ||!Array.isArray(rec.fields)) continue;
+    for (const f of rec.fields) {
+      if (!f || f.isDeveloper ||!f.def) continue;
+      if (f.def.number === RECORD_POWER_FIELD && typeof f.value === 'number') {
+        if (!Number.isFinite(f.value) || f.value < 0) {
+          throw new RangeError(`derivations: invalid power value ${f.value}`);
+        }
+      } else if (f.def.number === RECORD_TIMESTAMP_FIELD && typeof f.value === 'number') {
+        if (!Number.isFinite(f.value)) {
+          throw new RangeError(`derivations: invalid timestamp value ${f.value}`);
+        }
+      }
+    }
+  }
+}
+
+function assertStrictlyIncreasing(samples) {
+  for (let i = 0; i + 1 < samples.length; i++) {
+    if (samples[i + 1].ts - samples[i].ts <= 0) {
+      throw new RangeError('derivations: record timestamps must be strictly increasing');
+    }
+  }
+}
+
 export function normalizedPower(records) {
+  assertValidPowerAndTimestamp(records);
   const samples = finitePowerSamples(records);
+  assertStrictlyIncreasing(samples);
   const win = NP_WINDOW_SAMPLES;
   const n = samples.length;
   if (n < win) return null;
@@ -95,7 +127,9 @@ export function normalizedPower(records) {
  * @returns {number|null}
  */
 export function totalWork(records) {
+  assertValidPowerAndTimestamp(records);
   const samples = finitePowerSamples(records);
+  assertStrictlyIncreasing(samples);
   const n = samples.length;
   if (n === 0) return null;
   let work = 0;

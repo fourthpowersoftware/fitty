@@ -71,7 +71,7 @@ import { buildProfileData, lapRuns, createPrefStore, profilePrefKey } from './da
 // line too: messageCursor/buildEditableRows/trySetField/tryDeleteField/
 // tryRecalc are called by ui/inspector-dom.js directly (§9 sibling imports);
 // the §6 re-exports below are separate export-from statements, untouched.
-import { save, editedName, triggerDownload } from './ui/save.js';
+import { save, saveBlockReason, editedName, triggerDownload } from './ui/save.js';
 
 export { buildInspectorData } from './ui/inspector.js';
 export { fieldEditability, messageCursor, buildEditableRows, trySetField,
@@ -545,7 +545,19 @@ export function init() {
         infoEl.textContent = `${file.name} — ${dataCount} data messages` +
           (fitFile.warnings && fitFile.warnings.length ? ` (${fitFile.warnings.length} warnings)` : '');
       }
-      if (saveBtn) saveBtn.disabled = false;
+      if (saveBtn) {
+        const reason = saveBlockReason(fitFile);
+        saveBtn.disabled = reason!== null;
+        if (saveErrorEl) {
+          if (reason) {
+            saveErrorEl.textContent = reason;
+            saveErrorEl.hidden = false;
+          } else {
+            saveErrorEl.textContent = '';
+            saveErrorEl.hidden = true;
+          }
+        }
+      }
     } catch (err) {
       // Errors surface as a message, never as a crash.
       state.fitFile = null;
@@ -702,7 +714,7 @@ export function init() {
       renderProfile(); // consumes mergeNotice into the info line
       updateMergeBtn();
       updateSaveMergeBtn();
-      if (saveBtn) saveBtn.disabled = false; // the restored file is savable
+      if (saveBtn) saveBtn.disabled = saveBlockReason(state.fitFile)!== null; // respect save gate for the restored file
       refreshTableDirty(); // T19: edited markers follow the restored messages
     });
   }
@@ -713,6 +725,14 @@ export function init() {
   if (saveBtn) {
     saveBtn.addEventListener('click', () => {
       if (!state.fitFile) return;
+      const blockReason = saveBlockReason(state.fitFile);
+      if (blockReason!== null) {
+        if (saveErrorEl) {
+          saveErrorEl.textContent = blockReason;
+          saveErrorEl.hidden = false;
+        }
+        return;
+      }
       try {
         const bytes = save(state.fitFile);
         triggerDownload(bytes, editedName(state.sourceName));

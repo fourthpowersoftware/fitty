@@ -109,9 +109,9 @@ function decodeElement(bt, bytes, offset, endian) {
       return readFloat64(bytes, offset, endian);
     case 0x0f: // uint64
     case 0x10: // uint64z
-      return Number(readBigUint64(bytes, offset, endian));
+      return readBigUint64(bytes, offset, endian);
     case 0x0e: // sint64
-      return Number(readBigInt64(bytes, offset, endian));
+      return readBigInt64(bytes, offset, endian);
     default:
       return null;
   }
@@ -240,6 +240,11 @@ export function decodeFieldValue(messageType, def, rawBytes) {
       // Raw value is the FIT "invalid" sentinel: the field is "not set".
       return { rawValue, value: null };
     }
+    // 64-bit values stay exact bigints; scale/offset are never applied
+    // via Number arithmetic.
+    if (bt === 0x0e || bt === 0x0f || bt === 0x10) {
+      return { rawValue, value: rawValue };
+    }
     return { rawValue, value: (rawValue / scale) - off };
   }
 
@@ -255,7 +260,9 @@ export function decodeFieldValue(messageType, def, rawBytes) {
       value[i] = null;
     } else {
       anyValid = true;
-      value[i] = (elemRaw / scale) - off;
+      value[i] = (bt === 0x0e || bt === 0x0f || bt === 0x10)
+       ? elemRaw
+        : (elemRaw / scale) - off;
     }
   }
   // [non-contract] fallback: when every element is invalid, the whole field

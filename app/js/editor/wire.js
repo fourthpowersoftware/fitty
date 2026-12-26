@@ -245,10 +245,10 @@ export function readBack(baseType, bytes, endian) {
     case BT_FLOAT64:
       return dv(0, 8).getFloat64(0, le);
     case BT_SINT64:
-      return Number(dv(0, 8).getBigInt64(0, le));
+      return dv(0, 8).getBigInt64(0, le);
     case BT_UINT64:
     case BT_UINT64Z:
-      return Number(dv(0, 8).getBigUint64(0, le));
+      return dv(0, 8).getBigUint64(0, le);
     case BT_STRING: {
       let s = '';
       for (let i = 0; i < bytes.length; i++) {

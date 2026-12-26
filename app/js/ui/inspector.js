@@ -28,6 +28,15 @@ import { bytesToHex, hex2 } from './format.js';
  */
 function inspectorValue(value) {
   if (value === null || value === undefined) return '—';
+  if (typeof value === 'bigint') return String(value);
+  if (Array.isArray(value)) {
+    return value.map((elem) => {
+      if (typeof elem === 'bigint') return String(elem);
+      if (typeof elem === 'number') return Number.isFinite(elem)? String(elem) : '—';
+      if (typeof elem ==='string') return elem;
+      return '—';
+    }).join(', ');
+  }
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '—';
   return '—';

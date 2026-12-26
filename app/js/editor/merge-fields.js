@@ -220,6 +220,6 @@ export function prepareFieldWrite(msg, msgIndex, field, value) {
   writeWireValue(newRaw, 0, bt, raw, endianness, size);
   const newRawValue = readBack(bt, newRaw, endianness);
   const invalid = isInvalidSentinel(bt, newRawValue, newRaw, endianness);
-  const decoded = invalid ? null : newRawValue / scale - offset;
+  const decoded = invalid? null : (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z)? Number(newRawValue) / scale - offset : newRawValue / scale - offset;
   return { newRaw, newRawValue, decoded };
 }

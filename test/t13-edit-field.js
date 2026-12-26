@@ -444,8 +444,8 @@ function pass(name) {
   assert.equal(fieldByNum(msg, 6).value, -1, 'synthetic: f6 (sint16) = −1');
   assert.equal(fieldByNum(msg, 8).value, 3.5, 'synthetic: f8 (float32) = 3.5');
   assert.equal(fieldByNum(msg, 9).value, 2.25, 'synthetic: f9 (float64) = 2.25');
-  assert.equal(fieldByNum(msg, 10).value, 12345678901234, 'synthetic: f10 (uint64) = 12345678901234');
-  assert.equal(fieldByNum(msg, 11).value, -12345678901234, 'synthetic: f11 (sint64) = −12345678901234');
+  assert.equal(fieldByNum(msg, 10).value, 12345678901234n, 'synthetic: f10 (uint64) = 12345678901234');
+  assert.equal(fieldByNum(msg, 11).value, -12345678901234n, 'synthetic: f11 (sint64) = −12345678901234');
   assert.equal(fieldByNum(msg, 12).value, 'ab', 'synthetic: f12 (string) = "ab"');
 
   // uint8 (0)

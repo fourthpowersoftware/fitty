@@ -30,7 +30,27 @@ import { encode } from '../encoder.js';
  *   message that is not a DataMessage, or an inconsistent dirty-message
  *   layout (from the dirty re-encoder's own range checks).
  */
+export function saveBlockReason(fitFile) {
+  if (!fitFile || typeof fitFile!== 'object') {
+    return 'Cannot save: no file is loaded.';
+  }
+  if (!Array.isArray(fitFile.messages)) {
+    return 'Cannot save: the loaded file has no messages.';
+  }
+  if (fitFile.incomplete === true) {
+    return 'Cannot save: the loaded file is incomplete.';
+  }
+  if (fitFile.messages.length === 0) {
+    return 'Cannot save: the loaded file contains no messages.';
+  }
+  return null;
+}
+
 export function save(fitFile) {
+  if (Array.isArray(fitFile?.messages)) {
+    const reason = saveBlockReason(fitFile);
+    if (reason!== null) throw new RangeError(reason);
+  }
   return encode(fitFile);
 }
 

@@ -151,7 +151,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
   writeWireValue(newRaw, 0, bt, raw, endianness, size);
   const newRawValue = readBack(bt, newRaw, endianness);
   const invalid = isInvalidSentinel(bt, newRawValue, newRaw, endianness);
-  const decoded = invalid ? null : bt === BT_STRING ? newRawValue : newRawValue / scale - offset;
+  const decoded = invalid? null : bt === BT_STRING? newRawValue : (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z)? Number(newRawValue) / scale - offset : newRawValue / scale - offset;
 
   applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, decoded);
   return msg;

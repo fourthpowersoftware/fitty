@@ -112,13 +112,19 @@ export function parse(bytes) {
   const warnings = [];
 
   // --- input guard (the one case we do not attempt a full walk) ------------
-  if (!bytes || typeof bytes.length !== 'number' || bytes.length === 0) {
+  if (Array.isArray(bytes)) {
+    bytes = Uint8Array.from(bytes);
+  } else if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('parse: input must be a Uint8Array or a plain array of byte numbers');
+  }
+  if (bytes.length === 0) {
     return {
-      raw: bytes instanceof Uint8Array ? bytes : new Uint8Array(0),
+      raw: new Uint8Array(0),
       header: null,
       messages: [],
       fileCrc: null,
       warnings: ['parse: input is missing or not a non-empty byte sequence; returning an empty FitFile'],
+      incomplete: false,
     };
   }
 
@@ -132,7 +138,7 @@ export function parse(bytes) {
     header = parseHeader(bytes);
   } catch (err) {
     warnings.push(`parse: could not read the file header (${err.message}); stopping after a null header`);
-    return { raw: bytes, header: null, messages: [], fileCrc: null, warnings };
+    return { raw: bytes, header: null, messages: [], fileCrc: null, warnings, incomplete: true };
   }
 
   // --- stored file CRC (last 2 bytes, little-endian; SPEC §6.7) ------------
@@ -166,6 +172,7 @@ export function parse(bytes) {
   // Guard: the walk may run to the data section's declared end, but never past
   // the actual buffer (a corrupt/short dataSize must not make us read OOB).
   const hardEnd = Math.min(dataEnd, bytes.length);
+  let walkIncomplete = false;
 
   while (pos < hardEnd) {
     const headerByte = bytes[pos];
@@ -177,6 +184,7 @@ export function parse(bytes) {
         def = parseDefinitionMessage(bytes, pos);
       } catch (err) {
         warnings.push(`parse: definition message at offset ${pos} failed to parse (${err.message}); stopping walk`);
+        walkIncomplete = true;
         break;
       }
       localDefs[def.localType] = def;
@@ -222,6 +230,7 @@ export function parse(bytes) {
       // A data message before any definition for its local type: we cannot size
       // it, so we cannot walk further reliably. Record a warning and stop.
       warnings.push(`parse: data message at offset ${pos} (localType ${localType}) has no preceding definition; stopping walk`);
+      walkIncomplete = true;
       break;
     }
 
@@ -230,6 +239,7 @@ export function parse(bytes) {
       data = parseDataMessage(bytes, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions });
     } catch (err) {
       warnings.push(`parse: data message at offset ${pos} (localType ${localType}) failed to parse (${err.message}); stopping walk`);
+      walkIncomplete = true;
       break;
     }
     data.kind = 'data'; // SPEC §5.4: FitMessage = Definition | Data
@@ -288,11 +298,20 @@ export function parse(bytes) {
   // merge it so a single `warnings` array carries every non-fatal issue.
   warnings.push(...checkIntegrity({ raw: bytes, header, fileCrc }));
 
+  const incomplete =
+    walkIncomplete ||
+    pos < dataEnd ||
+    (bytes.length > 0 && messages.length === 0);
+  if (bytes.length > 0 && messages.length === 0) {
+    warnings.push('parse: file contains no messages');
+  }
+
   return {
     raw: bytes,
     header,
     messages,
     fileCrc,
     warnings,
+    incomplete,
   };
 }
