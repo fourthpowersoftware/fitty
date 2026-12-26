@@ -90,7 +90,7 @@ function assertNotMultiElement(op, fieldNumber, msgIndex, def, size) {
  * @throws {TypeError} on a missing/malformed fitFile or a non-data message.
  * @throws {RangeError} on out-of-range msgIndex/fieldNumber, an absent
  *   field, a non-editable target (dev-block field, compressed-timestamp
- *   field 253, size-0 field, byte/unknown base type), a non-integer wire
+ *   field 253, size-0 field, unknown base type), a non-integer wire
  *   value, an out-of-range wire value, a 64-bit value beyond safe
  *   integers, a non-finite number, or an over-long / non-7-bit string.
  */

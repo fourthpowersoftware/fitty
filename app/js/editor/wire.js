@@ -53,6 +53,7 @@ const INT_BOUNDS = {
   [BT_UINT8Z]: [0, 0xff],
   [BT_UINT16Z]: [0, 0xffff],
   [BT_UINT32Z]: [0, 0xffffffff],
+  [BT_BYTE]: [0, 0xff],
 };
 
 /**
@@ -151,6 +152,7 @@ export function writeWireValue(buf, offset, baseType, raw, endian, size) {
     case BT_ENUM:
     case BT_UINT8:
     case BT_UINT8Z:
+    case BT_BYTE:
       writeU8(buf, offset, raw);
       return;
     case BT_SINT8:
@@ -206,7 +208,7 @@ export function writeWireValue(buf, offset, baseType, raw, endian, size) {
     }
     default:
       throw new RangeError(
-        `editor: base type 0x${baseType.toString(16).padStart(2, '0')} is not writable (byte 0x0d and unknown base types are raw-only, SPEC §8)`
+        `editor: base type 0x${baseType.toString(16).padStart(2, '0')} is not writable (unknown base types are raw-only, SPEC §8)`
       );
   }
 }
@@ -227,6 +229,7 @@ export function readBack(baseType, bytes, endian) {
     case BT_ENUM:
     case BT_UINT8:
     case BT_UINT8Z:
+    case BT_BYTE:
       return bytes[0];
     case BT_SINT8:
       return bytes[0] >= 0x80 ? bytes[0] - 0x100 : bytes[0];
@@ -303,10 +306,34 @@ export function isInvalidSentinel(baseType, rawValue, rawBytes, endian) {
     case BT_SINT64:
     case BT_UINT64:
     case BT_UINT64Z: {
-      const v = new DataView(rawBytes.buffer, rawBytes.byteOffset, 8).getBigUint64(0, endian === 'le');
-      if (baseType === BT_SINT64) return v === 0x7fffffffffffffffn;
-      if (baseType === BT_UINT64) return v === 0xffffffffffffffffn;
-      return v === 0n;
+      // Fallback choice (documented here for the 64-bit branch): when endian
+      // is not exactly 'le'/'be' or rawBytes is not a well-formed 8-byte view,
+      // do not guess a byte order from the bytes. Instead compare a bigint or
+      // integer-number rawValue against the same sentinels, else return false.
+      const useBytes = (endian === 'le' || endian === 'be')
+        && rawBytes!== null && typeof rawBytes === 'object'
+        && (rawBytes.buffer instanceof ArrayBuffer || rawBytes.buffer instanceof SharedArrayBuffer)
+        && Number.isInteger(rawBytes.byteOffset) && rawBytes.byteOffset >= 0
+        && rawBytes.byteOffset + 8 <= rawBytes.buffer.byteLength
+        && (rawBytes.byteLength?? rawBytes.length?? 0) >= 8;
+      if (useBytes) {
+        const v = new DataView(rawBytes.buffer, rawBytes.byteOffset, 8).getBigUint64(0, endian === 'le');
+        if (baseType === BT_SINT64) return v === 0x7fffffffffffffffn;
+        if (baseType === BT_UINT64) return v === 0xffffffffffffffffn;
+        return v === 0n;
+      }
+      if (typeof rawValue === 'bigint') {
+        if (baseType === BT_SINT64) return rawValue === 0x7fffffffffffffffn;
+        if (baseType === BT_UINT64) return rawValue === 0xffffffffffffffffn;
+        return rawValue === 0n;
+      }
+      if (typeof rawValue === 'number' && Number.isInteger(rawValue)) {
+        const bv = BigInt(rawValue);
+        if (baseType === BT_SINT64) return bv === 0x7fffffffffffffffn;
+        if (baseType === BT_UINT64) return bv === 0xffffffffffffffffn;
+        return bv === 0n;
+      }
+      return false;
     }
     default:
       return false;
@@ -342,6 +369,10 @@ export function applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, de
   const fieldPos = msg.fields.indexOf(field);
   if (fieldPos < 0) {
     throw new RangeError('editor: internal: field is not a member of msg.fields');
+  }
+  const wireSize = (fieldPos + 1 < offsets.length? offsets[fieldPos + 1] : total) - offsets[fieldPos];
+  if (wireSize!== size) {
+    throw new RangeError(`editor: field ${field.def.number} wire size ${wireSize}!= def size ${size}; refusing to splice`);
   }
   const inMsg = offsets[fieldPos];
   const newMsgRaw = new Uint8Array(msg.raw.length);
@@ -403,6 +434,9 @@ export function locateField(fitFile, msgIndex, fieldNumber) {
  */
 export function checkIntWireValue(baseType, raw) {
   const bounds = INT_BOUNDS[baseType];
+  if (bounds === undefined) {
+    throw new RangeError(`editor: base type 0x${baseType.toString(16).padStart(2, '0')} has no integer wire bounds`);
+  }
   const [lo, hi] = bounds;
   if (!Number.isInteger(raw)) {
     throw new RangeError(`editor: wire value must be an integer (base 0x${baseType.toString(16).padStart(2, '0')}), got ${raw}`);

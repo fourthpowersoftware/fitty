@@ -19,7 +19,7 @@
 import {
   BT_ENUM, BT_SINT8, BT_UINT8, BT_SINT16, BT_UINT16, BT_SINT32, BT_UINT32,
   BT_FLOAT32, BT_FLOAT64, BT_UINT8Z, BT_UINT16Z, BT_UINT32Z,
-  BT_SINT64, BT_UINT64, BT_UINT64Z,
+  BT_SINT64, BT_UINT64, BT_UINT64Z, BT_BYTE,
   findRegularField, writeWireValue, readBack, isInvalidSentinel,
   checkIntWireValue, check64WireValue,
 } from './wire.js';
@@ -182,13 +182,44 @@ export function shadowRecordsForMerge(recordMsgs) {
  * @param {number} value decoded value to encode
  * @returns {{newRaw: Uint8Array, newRawValue: number|bigint|string, decoded: number|string|null}}
  * @throws {RangeError} size-0 field, unusable endianness, non-finite value,
- *   non-writable base type, or an integer result outside the base type's range.
+ *   non-writable base type, multi-element field, or an integer result outside the base type's range.
  */
+const baseTypeWidth = (baseType) => {
+  switch (baseType) {
+    case BT_ENUM:
+    case BT_SINT8:
+    case BT_UINT8:
+    case BT_UINT8Z:
+    case BT_BYTE:
+      return 1;
+    case BT_SINT16:
+    case BT_UINT16:
+    case BT_UINT16Z:
+      return 2;
+    case BT_SINT32:
+    case BT_UINT32:
+    case BT_UINT32Z:
+    case BT_FLOAT32:
+      return 4;
+    case BT_FLOAT64:
+    case BT_SINT64:
+    case BT_UINT64:
+    case BT_UINT64Z:
+      return 8;
+    default:
+      return null;
+  }
+};
+
 export function prepareFieldWrite(msg, msgIndex, field, value) {
   const def = field.def;
   const size = Number.isInteger(def.size) && def.size >= 0 ? def.size : 0;
   if (size === 0) {
     throw new RangeError(`applyLapMerge: field ${def.number} in message ${msgIndex} has size 0 (variable-length); cannot write`);
+  }
+  const width = baseTypeWidth(def.baseType);
+  if (width!== null && size!== width) {
+    throw new RangeError(`applyLapMerge: field ${def.number} in message ${msgIndex} has size ${size}, expected single-element width ${width} for base type 0x${def.baseType.toString(16).padStart(2, '0')}; multi-element fields cannot be written`);
   }
   const endianness = def.endianness;
   if (endianness !== 'le' && endianness !== 'be') {
