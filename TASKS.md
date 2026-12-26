@@ -11,10 +11,11 @@ Index of the array / compressed-timestamp work, Milestones 1–6.
 | 5 | Complete | This handoff note: tasks/milestone-5-bit-packed.md — bit-packed component expansion wiring. Verification: 32/32 unit + 4/4 e2e. |
 | 6 | Complete | This handoff note: tasks/milestone-6-edit-guards.md — edit-path corruption guards. Verification: 33/33 unit + 4/4 e2e. |
 | 7 | Complete | This handoff note: tasks/milestone-7-64bit-editor-parity.md — 64-bit editor parity. Verification: 34/34 unit + 4/4 e2e. |
+| 8 | Complete | This handoff note: tasks/milestone-8-parse-display-robustness.md — parse/display robustness. Verification: 35/35 unit + 4/4 e2e. |
 
 ## Current state
 
-- Milestone 7 is complete.
-- Milestones 1–7 complete.
-- Next is Milestone 8 (parse/display robustness).
+- Milestone 8 is complete.
+- Milestones 1–8 complete.
+- Next is Milestone 9 (SPEC.md §6.2–6.4 drift, stale comments, `fieldEditability` multi-element disable, profile freeze/JSDoc).
 - Worktree to be committed clean.

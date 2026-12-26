@@ -163,18 +163,21 @@ function extractBytePacked(rawBytes, bits) {
   const extracted = [];
   let bitPosition = 0;
   for (const chunkBits of bits) {
-    let value = 0;
+    let value = 0n;
     let taken = 0;
     while (taken < chunkBits) {
       const byteIndex = bitPosition >> 3;
       const bitOffset = bitPosition & 7;
       const take = Math.min(chunkBits - taken, 8 - bitOffset);
       const chunk = readBits(rawBytes[byteIndex], bitOffset, take, 'le');
-      value |= chunk << taken;
+      value = value | (BigInt(chunk) << BigInt(taken));
       taken += take;
       bitPosition += take;
     }
-    extracted.push(value);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError('inspector: bit-packed field value exceeds Number.MAX_SAFE_INTEGER');
+    }
+    extracted.push(Number(value));
   }
   return extracted;
 }

@@ -193,11 +193,11 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
     if (effectiveCompressed && def.number === TIMESTAMP_FIELD_NUMBER) {
       rawBytes = new Uint8Array(0);
       rawValue = header.timeOffset;
-      if (typeof timeFromEpoch === 'number') {
+      if (Number.isFinite(timeFromEpoch)) {
         const prev = timeFromEpoch;
-        value = rawValue >= (prev & 0x1f)
-     ? ((prev & 0xffffffE0) | rawValue)
-          : ((prev & 0xffffffE0) + rawValue + 0x20);
+        const prevLow = prev % 32;
+        const base = prev - prevLow;
+        value = rawValue >= prevLow? base + rawValue : base + 32 + rawValue;
       } else {
         value = null;
         warnings.push(`parseDataMessage: compressed timestamp (localType ${localType}) but no prior time-from-epoch known; value null`);
@@ -217,6 +217,9 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
         const decoded = decodeFieldValue(definition.messageType, def, rawBytes);
         rawValue = decoded.rawValue;
         value = decoded.value;
+        if (size > 0 && decoded.rawValue === null && decoded.value === null) {
+          warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${def.baseType.toString(16)} width; stored as null, raw bytes preserved`);
+        }
       }
       pos += size;
     }
@@ -245,6 +248,9 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
           baseType: description.baseType,
           endianness: definition.endianness,
         }, devRaw);
+        if (size > 0 && decoded.rawValue === null && decoded.value === null) {
+          warnings.push(`parseDataMessage: developer field ${devDef.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${description.baseType.toString(16)} width; stored as null, raw bytes preserved`);
+        }
         fields.push({
           index: fields.length,
           def: devDef,
@@ -317,7 +323,11 @@ export function expandBitPackedComponents(parentValue, componentSpec) {
   if (!componentSpec || !Array.isArray(componentSpec.components) || componentSpec.components.length === 0) {
     throw new RangeError('expandBitPackedComponents: componentSpec.components (non-empty array) is required');
   }
-  const parentBits = BigInt.asUintN(64, BigInt(Math.trunc(parentValue)));
+  const truncated = Math.trunc(parentValue);
+  if (!Number.isSafeInteger(truncated)) {
+    throw new RangeError(`expandBitPackedComponents: parentValue must be a safe integer, got ${parentValue}`);
+  }
+  const parentBits = BigInt.asUintN(64, BigInt(truncated));
   const out = [];
   let startBit = 0n;
   for (const comp of componentSpec.components) {
@@ -329,7 +339,11 @@ export function expandBitPackedComponents(parentValue, componentSpec) {
       throw new RangeError(`expandBitPackedComponents: components exceed 64 bits (startBit ${startBit}, bits ${bits})`);
     }
     const mask = (1n << BigInt(bits)) - 1n;
-    const extracted = Number((parentBits >> startBit) & mask);
+    const extractedBigInt = (parentBits >> startBit) & mask;
+    if (extractedBigInt > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError(`expandBitPackedComponents: component ${comp.fieldNumber} value exceeds Number.MAX_SAFE_INTEGER`);
+    }
+    const extracted = Number(extractedBigInt);
     const scale = Number.isFinite(comp.scale) ? comp.scale : 1;
     const off = Number.isFinite(comp.offset) ? comp.offset : 0;
     const value = (extracted / scale) - off;
