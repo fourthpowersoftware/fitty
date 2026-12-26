@@ -143,6 +143,12 @@ export function parse(bytes) {
 
   // --- message state machine (SPEC §5.2, §6.2, §6.3, §6.4) -----------------
   const messages = [];
+  // Developer field descriptions seen so far, keyed by
+  // `${developerDataIndex}:${fieldDefinitionNumber}`. Passed to every
+  // parseDataMessage call so later messages can resolve their developer
+  // fields against earlier field_description (206) messages. Registration
+  // happens after a 206 message is parsed, so it only affects later data.
+  const fieldDescriptions = new Map();
   const localDefs = new Array(NUM_LOCAL_TYPES).fill(null);
   // T23 — the compressed-timestamp chain base: the resolvable absolute
   // timestamp of the most recent message so far. A compressed timestamp
@@ -221,13 +227,42 @@ export function parse(bytes) {
 
     let data;
     try {
-      data = parseDataMessage(bytes, pos, def, { timeFromEpoch: chainBase, warnings });
+      data = parseDataMessage(bytes, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions });
     } catch (err) {
       warnings.push(`parse: data message at offset ${pos} (localType ${localType}) failed to parse (${err.message}); stopping walk`);
       break;
     }
     data.kind = 'data'; // SPEC §5.4: FitMessage = Definition | Data
     messages.push(data);
+    // Register a field_description (206) for later messages only. Read
+    // non-developer fields, preferring field.value when not undefined,
+    // else field.rawValue. Skip if any key field is not a finite number.
+    if (def.messageType === 206) {
+      const field206 = (number) => {
+        const field = Array.isArray(data.fields)
+       ? data.fields.find((candidate) =>!candidate.isDeveloper && candidate.def && candidate.def.number === number)
+          : undefined;
+        return field === undefined? undefined : (field.value!== undefined? field.value : field.rawValue);
+      };
+      const developerDataIndex = field206(0);
+      const fieldDefinitionNumber = field206(1);
+      const fitBaseTypeId = field206(2);
+      const fieldName = field206(3);
+      const scale = field206(6);
+      const offset = field206(7);
+      const units = field206(8);
+      if (Number.isFinite(developerDataIndex) && Number.isFinite(fieldDefinitionNumber) && Number.isFinite(fitBaseTypeId)) {
+        fieldDescriptions.set(`${developerDataIndex}:${fieldDefinitionNumber}`, {
+          developerDataIndex,
+          fieldDefinitionNumber,
+          baseType: fitBaseTypeId & 0x1f,
+          fieldName: typeof fieldName ==='string'? fieldName : null,
+          units: typeof units ==='string'? units : null,
+          scale: Number.isFinite(scale)? scale : null,
+          offset: Number.isFinite(offset)? offset : null,
+        });
+      }
+    }
 
     // T23 — advance the chain base: a TFE contributes its field 0; any other
     // data message contributes its own resolvable timestamp (field 253's

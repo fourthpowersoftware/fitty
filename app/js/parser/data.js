@@ -224,7 +224,8 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
     fields.push({ index: i, def, rawBytes, rawValue, value });
   }
 
-  // Consume trailing developer-field data (keeps the walk aligned; raw only).
+  // Consume trailing developer-field data (keeps the walk aligned; resolved
+  // via ctx.fieldDescriptions when a matching 206 description was seen).
   if (Array.isArray(definition.developerFields) && definition.developerFields.length > 0) {
     for (const devDef of definition.developerFields) {
       const size = Number.isInteger(devDef.size) && devDef.size >= 0 ? devDef.size : 0;
@@ -232,7 +233,41 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
         throw new RangeError(`parseDataMessage: developer field ${devDef.number} at offset ${pos} needs ${size} bytes but buffer ends at ${bytes.length}`);
       }
       const devRaw = bytes.slice(pos, pos + size);
-      fields.push({ index: fields.length, def: devDef, rawBytes: devRaw, rawValue: devRaw, value: devRaw, isDeveloper: true });
+      const descriptions = ctx && ctx.fieldDescriptions;
+      const developerDataIndex = devDef.developerDataIndex!== undefined && devDef.developerDataIndex!== null? devDef.developerDataIndex : devDef.index;
+      const description = size > 0 && descriptions instanceof Map && developerDataIndex!== undefined && developerDataIndex!== null
+      ? descriptions.get(`${developerDataIndex}:${devDef.number}`)
+        : undefined;
+      if (description && Number.isFinite(description.baseType)) {
+        const decoded = decodeFieldValue(-1, {
+          number: devDef.number,
+          size: devDef.size,
+          baseType: description.baseType,
+          endianness: definition.endianness,
+        }, devRaw);
+        fields.push({
+          index: fields.length,
+          def: devDef,
+          rawBytes: devRaw,
+          rawValue: decoded.rawValue,
+          value: decoded.value,
+          isDeveloper: true,
+          baseType: description.baseType,
+          fieldName: description.fieldName!== undefined && description.fieldName!== null? description.fieldName : null,
+          units: description.units!== undefined && description.units!== null? description.units : null,
+          description: {
+            developerDataIndex: description.developerDataIndex,
+            fieldDefinitionNumber: description.fieldDefinitionNumber,
+            baseType: description.baseType,
+            fieldName: description.fieldName!== undefined && description.fieldName!== null? description.fieldName : null,
+            units: description.units!== undefined && description.units!== null? description.units : null,
+            scale: description.scale!== undefined && description.scale!== null? description.scale : null,
+            offset: description.offset!== undefined && description.offset!== null? description.offset : null,
+          },
+        });
+      } else {
+        fields.push({ index: fields.length, def: devDef, rawBytes: devRaw, rawValue: devRaw, value: devRaw, isDeveloper: true });
+      }
       pos += size;
     }
   }
