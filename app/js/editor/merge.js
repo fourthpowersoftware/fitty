@@ -25,9 +25,10 @@ import {
   snapshotFields, rawBytesEqual, changedFieldIndices, restoreChangedFields,
   LAP_MESSAGE_TYPE, RECORD_MESSAGE_TYPE,
 } from './recalc.js';
-import { renormalizeCompressedTimestamps, packCompressedTimestamp, scanBackwardTimestamp } from './merge-timestamps.js';
+import { renormalizeCompressedTimestamps, writeCompressedTime } from './merge-timestamps.js';
+import { messageTime, timeBefore } from '../times.js';
 import {
-  toSnakeName, mergeFieldKind, finiteFieldValue, mergeLapFieldValues,
+  toSnakeName, mergeFieldKind, mergeLapFieldValues,
   shadowRecordsForMerge, prepareFieldWrite,
 } from './merge-fields.js';
 
@@ -38,9 +39,8 @@ import {
 // the run's FIRST lap message (the target) with the merged aggregates, sets
 // its timestamp (253) to the run's END, and deletes the run's remaining lap
 // messages from `fitFile.messages`; `renormalizeCompressedTimestamps` then
-// re-derives every effective-compressed timestamp offset at/after a change
-// point against the new previous-message chain (FIT resolves a compressed
-// timestamp against the PREVIOUS message's timestamp — parser.js T23).
+// checks that every time that comes from a compressed header still resolves to
+// the same value against the new previous-message chain (SPEC §6.4).
 //
 // Field-value rules (T23 spec, decided in-session):
 //   1. Record-derived summaries — recalcSummary (T15 aggregator, SPEC §7
@@ -76,9 +76,9 @@ import {
 //   3. Field 2 (startTime) is unchanged (the target already IS the run's
 //      start); field 253 ← the run's END = the LAST lap's 253, falling back
 //      to the last run record's timestamp; when no source exists the target's
-//      253 is kept (+ warning). A compressed target 253 is recomputed against
-//      its UNCHANGED base (the nearest preceding resolvable timestamp — the
-//      target precedes every deletion, so its base is untouched).
+//      253 is kept (+ warning). A target with a compressed header gets
+//      its new time in the header (and in 253 when it lists one), counted from
+//      the time before it, which no deletion touches.
 //   4. Deletion never orphans a definition the target still uses; orphaned
 //      definitions (none arise here) would encode fine — the encoder emits
 //      the message list as-is.
@@ -86,7 +86,7 @@ import {
 // Atomicity: every failure mode throws before any mutation (plan phase) or
 // rolls the target message back AND re-inserts the deleted siblings before
 // rethrowing. An unrepresentable compressed offset (negative or wider than
-// the 5-bit header form — e.g. an effective-compressed record sitting BETWEEN
+// the 5-bit header form — e.g. a record with a compressed header sitting BETWEEN
 // the target and the run's new end timestamp) rejects the whole merge.
 
 /**
@@ -120,20 +120,18 @@ const DERIVED_WORK_FIELD = 41;
  *   2. untouched `total_*`/`max_*`/`min_*`/`avg_*` fields merged per-lap
  *      (sum / extreme / duration-weighted);
  *   3. field 253 ← the run's END (last lap's 253, else the last run record's
- *      timestamp); a compressed target 253 is recomputed against its
- *      unchanged base; field 2 (startTime) is unchanged.
+ *      timestamp), in the header too when the target's is compressed;
+ *      field 2 (startTime) is unchanged.
  * Everything else keeps the target's values. All writes go through
  * applyFieldEdit (T13 splice semantics: rawBytes/rawValue/value + dirty).
  *
  * After the target is rewritten the remaining lap messages are spliced out
  * of `fitFile.messages` (descending index order — definition messages are
  * untouched), then `renormalizeCompressedTimestamps(fitFile, targetIndex + 1)`
- * re-derives the compressed chain after the target (the target's own 253 may
+ * checks the compressed chain after the target (the target's own time may
  * have moved; deletions may have removed chain bases). Walking from the
- * target+1 (rather than the spec's first-deletion position) also covers
- * messages sitting BETWEEN the target and the first deletion, whose chain
- * base is the rewritten target 253 — untouched messages compute an unchanged
- * offset and stay clean.
+ * target+1 also covers messages sitting BETWEEN the target and the first
+ * deletion.
  *
  * Atomicity: plan-phase failures (validation, aggregator overflow,
  * unrepresentable compressed offsets) throw BEFORE any mutation; failures
@@ -221,7 +219,9 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
   const origRaw = Uint8Array.from(target.raw);
   const origDirty = target.dirty;
   const snapshot = snapshotFields(target);
+  const { timeOffset, headerTime } = target;
   const restoreTarget = () => {
+    if (target.compressedTimestamp === true) Object.assign(target, { timeOffset, headerTime });
     target.raw = origRaw;
     target.dirty = origDirty;
     restoreChangedFields(target, snapshot);
@@ -235,6 +235,7 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
   // --- PLAN (nothing is mutated until every step below has succeeded) -------
   const planned = []; // { field, newRaw, newRawValue, decoded } for rule-2 fields
   let plannedTs = null; // { field, newRaw, newRawValue, decoded } for field 253
+  let plannedHeaderTime = null; // seconds, for a target with a compressed header
   try {
     // Rule 1: record-derived summaries — SHADOW records (accumulated fields
     // nulled so total_distance/total_cycles/… stay untouched for rule 2).
@@ -287,23 +288,23 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
 
     // Rule 3: timestamp (253) ← the run's END.
     const lastLap = lapMsgs[lapMsgs.length - 1];
-    let runEnd = finiteFieldValue(lastLap, TIMESTAMP_FIELD_NUMBER);
+    let runEnd = messageTime(lastLap);
     if (runEnd === null && runRecordMsgs.length > 0) {
       const lastRecord = runRecordMsgs[runRecordMsgs.length - 1];
-      runEnd = finiteFieldValue(lastRecord, TIMESTAMP_FIELD_NUMBER);
+      runEnd = messageTime(lastRecord);
       if (runEnd !== null) {
         warnings.push(`applyLapMerge: the run's last lap carries no resolvable timestamp — the merged timestamp fell back to the last record's (${runEnd})`);
       }
     }
     const tsField = findRegularField(target, TIMESTAMP_FIELD_NUMBER);
-    if (tsField === null) {
+    if (tsField === null && target.compressedTimestamp !== true) {
       if (runEnd !== null) {
         warnings.push('applyLapMerge: the target lap has no timestamp (253) field — the timestamp was not merged');
       }
     } else if (runEnd === null) {
       warnings.push('applyLapMerge: no run-end timestamp source (the last lap and the run records carry none) — the target timestamp is kept');
     } else if (target.compressedTimestamp === true) {
-      const base = scanBackwardTimestamp(fitFile, targetIdx - 1);
+      const base = timeBefore(fitFile.messages, targetIdx);
       if (base === null) {
         warnings.push('applyLapMerge: the target timestamp is a compressed offset with no resolvable base before it — the target timestamp is kept');
       } else {
@@ -311,10 +312,7 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
         if (delta < 0 || delta > 31) {
           throw new RangeError(`applyLapMerge: the merged timestamp ${runEnd} is not representable as a compressed offset against base ${base} (delta ${delta}) — refusing`);
         }
-        const newOffset = runEnd & 0x1f;
-        if (newOffset!== tsField.rawValue) {
-          plannedTs = { field: tsField, newOffset, decoded: runEnd };
-        }
+        if (runEnd !== messageTime(target)) plannedHeaderTime = runEnd;
       }
     } else {
       const prepared = prepareFieldWrite(target, targetIdx, tsField, runEnd);
@@ -337,16 +335,9 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
       applyFieldEdit(fitFile, targetIdx, p.field, p.newRaw, p.newRawValue, p.decoded);
     }
     if (plannedTs) {
-      if ('newOffset' in plannedTs) {
-        target.raw[0] = 0x80 | ((target.localType & 0x03) << 5) | (plannedTs.newOffset & 0x1f);
-        plannedTs.field.rawValue = plannedTs.newOffset;
-        plannedTs.field.rawBytes = new Uint8Array(0);
-        plannedTs.field.value = plannedTs.decoded;
-        target.dirty = true;
-      } else {
-        applyFieldEdit(fitFile, targetIdx, plannedTs.field, plannedTs.newRaw, plannedTs.newRawValue, plannedTs.decoded);
-      }
+      applyFieldEdit(fitFile, targetIdx, plannedTs.field, plannedTs.newRaw, plannedTs.newRawValue, plannedTs.decoded);
     }
+    if (plannedHeaderTime !== null) writeCompressedTime(target, plannedHeaderTime);
   } catch (err) {
     restoreTarget();
     throw err;
@@ -357,13 +348,12 @@ export function applyLapMerge(fitFile, runLapMsgs, runRecordMsgs) {
     fitFile.messages.splice(siblingIdxs[k], 1);
   }
 
-  // --- RENORMALIZE the compressed chain after the target ---------------------
+  // --- CHECK the compressed chain after the target ---------------------------
   let renorm = { changed: 0, skipped: 0, warnings: [] };
   try {
     renorm = renormalizeCompressedTimestamps(fitFile, targetIdx + 1);
   } catch (err) {
-    // The helper is two-phase: a throw here happens during its PLAN phase
-    // (nothing applied) — roll the deletions and the target back, then rethrow.
+    // The helper changes nothing — roll the deletions and the target back, then rethrow.
     reinsertSiblings();
     restoreTarget();
     throw err;

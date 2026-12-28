@@ -131,7 +131,6 @@ function compressedDefinition() {
     messageType: 20,
     endianness: 'le',
     fields: [
-      { number: 253, size: 4, baseType: 0x06, endianness: 'le' },
       { number: 3, size: 1, baseType: 0x02, endianness: 'le' },
     ],
   };
@@ -155,10 +154,10 @@ test('compressed timestamp resolution stays unsigned for large previous timestam
     const bytes = Uint8Array.of(0xe0 | timeOffset, 60);
     const ctx = { timeFromEpoch: prev, warnings: [] };
     const result = parseDataMessage(bytes, 0, compressedDefinition(), ctx);
-    assert.equal(result.fields[0].value, expected);
-    assert.ok(Number.isFinite(result.fields[0].value));
-    assert.ok(result.fields[0].value >= 0);
-    assert.equal(result.fields[1].value, 60);
+    assert.equal(result.headerTime, expected);
+    assert.ok(Number.isFinite(result.headerTime));
+    assert.ok(result.headerTime >= 0);
+    assert.equal(result.fields[0].value, 60);
     assert.deepEqual(ctx.warnings, []);
   }
 });
@@ -167,30 +166,26 @@ test('compressed timestamp with NaN prior yields null and exactly one warning', 
   const bytes = Uint8Array.of(0xe0 | 5, 60);
   const ctx = { timeFromEpoch: NaN, warnings: [] };
   const result = parseDataMessage(bytes, 0, compressedDefinition(), ctx);
-  assert.equal(result.fields[0].value, null);
+  assert.equal(result.headerTime, null);
   assert.equal(ctx.warnings.length, 1);
   assert.match(ctx.warnings[0], /no prior|compressed timestamp/i);
 });
 
 test('full-file compressed chain resolves record timestamp from prior data message', () => {
   const body = concatBytes(
-    definitionBytes(0, 129, [{ number: 0, size: 4, baseType: 0x06 }]),
+    definitionBytes(0, 21, [{ number: 253, size: 4, baseType: 0x86 }]),
     dataBytes(0, uint32LEBytes(2147483648)),
-    definitionBytes(1, 20, [
-      { number: 253, size: 4, baseType: 0x06 },
-      { number: 3, size: 1, baseType: 0x02 },
-    ]),
+    definitionBytes(1, 20, [{ number: 3, size: 1, baseType: 0x02 }]),
     compressedBytes(5, 1, Uint8Array.of(60)),
   );
   const fit = parse(buildFile(body));
   const record = dataMessages(fit).find((message) => message.definition.messageType === 20);
   assert.ok(record);
-  const timestamp = fieldByNumber(record, 253);
   const heartRate = fieldByNumber(record, 3);
-  assert.ok(timestamp);
   assert.ok(heartRate);
-  assert.equal(timestamp.value, 2147483653);
-  assert.equal(timestamp.rawValue, 5);
+  assert.equal(record.headerTime, 2147483653);
+  assert.equal(record.timeOffset, 5);
+  assert.equal(fieldByNumber(record, 253), undefined);
   assert.equal(heartRate.value, 60);
 });
 

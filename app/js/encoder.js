@@ -11,12 +11,11 @@
  *   via `editor.setField`/`deleteField`, because:
  *     (a) the in-message field layout is walked in the exact same order as
  *         the parser's `parseDataMessage`,
- *     (b) the source of truth for every non-253 field is its `rawBytes`
- *         (which, for an edited field, was spliced into `msg.raw` by T13's
+ *     (b) the source of truth for every field is its `rawBytes` (which, for
+ *         an edited field, was spliced into `msg.raw` by T13's
  *         `applyFieldEdit`), and
- *     (c) a 253 field of an effective compressed-timestamp message is
- *         re-encoded from `field.rawValue` (the relative seconds offset) using
- *         the same byte layout as the parser's `readCompressedTimestamp`.
+ *     (c) the header byte of a compressed-timestamp message is rebuilt from
+ *         its `localType` and `timeOffset`, as the parser read them.
  *
  * Strategy (mirrors the parser's lossless invariant):
  *   1. REBUILD the header (12 bytes, or 14 and up) from `header.{size,
@@ -65,63 +64,44 @@ const HEADER_CRC_INPUT_SIZE = 12;
 const FIT_DATA_TYPE = [0x2e, 0x46, 0x49, 0x54];
 /** Data-message header bit 7 (0x80): compressed-timestamp form. */
 const DATA_COMPRESSED_TS_BIT = 0x80;
-/** The wire field number of the FIT `timestamp` field (253 = 0xFD). */
-const TIMESTAMP_FIELD_NUMBER = 253;
 
 /**
  * Re-encode one dirty DataMessage (SPEC §5.4, §6.4) from its parsed field
  * data into a fresh byte sequence, mirroring the parser's `parseDataMessage`
  * field walk byte-for-byte:
  *
- *   +0  header byte     PRESERVED from msg.raw[0] (T13 does not modify it).
- *       The architecture bits in a data-message header are informational only
- *       (the parser reads endianness from the DEFINITION message, not the
- *       data header), so reconstructing from def.endianness would corrupt
- *       the byte (e.g. BE + localType 0 → 0x40, a definition-header byte).
- *       A manually-constructed message without msg.raw falls back to
- *       reconstructing from the message's own flags.
- *   +1  regular fields, in `definition.fields` order:
- *         - field 253 of an EFFECTIVE compressed-timestamp message
- *           (compressedTimestamp flag set AND the definition has a 253 field)
- *           → rebuild the header byte as
- *             `0x80 | ((localType & 3) << 5) | (rawValue & 0x1f)` from
- *             `field.rawValue` (the 5-bit time offset) and emit 0 bytes
- *             for field 253.
- *         - field 253 NOT in an effective compressed message (the
- *           message's compressedTimestamp flag is clear) → emit `rawBytes`
- *             unchanged (a plain 4-byte epoch seconds).
- *         - every other field → emit `field.rawBytes` unchanged (size 0
- *           emits 0 bytes — the variable-length form; the editor T13
- *           refuses to write such fields, so a dirty message with a
- *           size-0 field only arises via a pre-set dirty flag).
+ *   +0  header byte. Compressed: rebuilt from `localType` and `timeOffset`.
+ *       Plain: PRESERVED from msg.raw[0]; its architecture bits are
+ *       informational only (the parser reads endianness from the DEFINITION
+ *       message), so rebuilding from def.endianness would corrupt the byte
+ *       (BE + localType 0 → 0x40, a definition-header byte). A plain message
+ *       without msg.raw falls back to its localType.
+ *   +1  regular fields, in `definition.fields` order: `field.rawBytes`
+ *       unchanged (size 0 emits 0 bytes — the variable-length form; the editor
+ *       refuses to write such fields, so a dirty message with a size-0 field
+ *       only arises via a pre-set dirty flag). Field 253 is no exception, also
+ *       under a compressed header.
  *   +N  developer block (if `definition.developerFields` is non-empty):
  *         each dev field's `rawBytes` unchanged, in `developerFields` order.
  *
- * Why `rawBytes` (not `rawValue`) is the source of truth for every
- * non-253 field: 64-bit types have `rawValue` as a Number (lost precision)
- * but `rawBytes` holds the exact wire; developer fields, byte/unknown-base-
- * type fields, and bit-packed parents all store their wire bytes in
- * `rawBytes`. A T13 edit splices the new field raw into `msg.raw` AND sets
- * `field.rawBytes` to the same new bytes, so the rebuilt message is
- * byte-identical to `msg.raw` for a parse-then-edit flow.
- *
- * Why `rawValue` is the source of truth for an effective compressed 253:
- * the parser stores the 5-bit time offset as `field.rawValue` (a Number)
- * and the wire bytes as `field.rawBytes`; after a T13 edit the 253 field is
- * NOT editable (setField throws RangeError on it), so its rawBytes remain
- * the original. We rebuild the header byte from `rawValue` and emit 0
- * payload bytes for field 253. For an unedited compressed message this
- * yields the same header byte as the original.
+ * Why `rawBytes` (not `rawValue`) is the source of truth for every field:
+ * 64-bit types have `rawValue` as a Number (lost precision) but `rawBytes`
+ * holds the exact wire; developer fields, byte/unknown-base-type fields, and
+ * bit-packed parents all store their wire bytes in `rawBytes`. A T13 edit
+ * splices the new field raw into `msg.raw` AND sets `field.rawBytes` to the same
+ * new bytes, so the rebuilt message is byte-identical to `msg.raw` for a
+ * parse-then-edit flow.
  *
  * @param {object} msg a DataMessage (SPEC §5.4):
  *   `{ raw, offset, localType, compressedTimestamp, definition, fields, dirty }`
- *   where `definition` is `{ endianness, fields, developerFields, ... }`.
+ *   (+ `timeOffset` when compressed) where `definition` is
+ *   `{ endianness, fields, developerFields, ... }`.
  * @returns {Uint8Array} the re-encoded message bytes.
  * @throws {TypeError} when `msg`/`msg.definition`/`msg.fields` is missing.
- * @throws {RangeError} on a negative/overflow `rawValue` for a compressed
- *   timestamp (outside the form's bit width), or a missing/inconsistent
- *   `rawBytes` on any field (defensive; a parse-produced message never hits
- *   this, but a manually-constructed one may).
+ * @throws {RangeError} on a `timeOffset` outside [0, 31] or a localType above 3
+ *   under a compressed header, or a missing/inconsistent `rawBytes` on any
+ *   field (defensive; a parse-produced message never hits this, but a
+ *   manually-constructed one may).
  */
 export function reEncodeDataMessage(msg) {
   if (!msg || typeof msg !== 'object') {
@@ -137,32 +117,18 @@ export function reEncodeDataMessage(msg) {
   if (typeof msg.localType !== 'number' || msg.localType < 0 || msg.localType > 0xf) {
     throw new RangeError(`reEncodeDataMessage: msg.localType must be 0..15, got ${msg.localType}`);
   }
-  const compressedFlag = msg.compressedTimestamp === true;
-  const tsDef = def.fields.find((f) => f.number === TIMESTAMP_FIELD_NUMBER) || null;
-  const effectiveCompressed = compressedFlag && tsDef !== null;
 
   // --- header byte --------------------------------------------------------
-  // CRITICAL: the data-message header byte is PRESERVED from `msg.raw[0]`,
-  // NOT reconstructed from `def.endianness`. The architecture bits (bits 6–5)
-  // in a data-message header are informational only — they do NOT affect how
-  // the message bytes are interpreted (the parser reads the architecture from
-  // the DEFINITION message, not the data header). Reconstructing from
-  // `def.endianness` would produce 0x40 | localType for a BE message with
-  // localType 0, which is byte-identical to a definition-header byte and
-  // would corrupt the output. T13 edits never modify the header byte, so
-  // `msg.raw[0]` is the original byte.
   let headerByte;
-  if (effectiveCompressed) {
-    const tsIndex = def.fields.indexOf(tsDef);
-    const tsEntry = Array.isArray(msg.fields)? msg.fields[tsIndex] : null;
-    const tsRawValue = tsEntry? tsEntry.rawValue : undefined;
-    if (!Number.isInteger(msg.localType) || msg.localType < 0 || msg.localType > 3) {
-      throw new RangeError(`reEncodeDataMessage: compressed timestamp localType must be an integer in [0,3], got ${msg.localType}`);
+  if (msg.compressedTimestamp === true) {
+    const { localType, timeOffset } = msg;
+    if (!Number.isInteger(localType) || localType > 3) {
+      throw new RangeError(`reEncodeDataMessage: compressed timestamp localType must be an integer in [0,3], got ${localType}`);
     }
-    if (!Number.isInteger(tsRawValue) || tsRawValue < 0 || tsRawValue > 31) {
-      throw new RangeError(`reEncodeDataMessage: compressed timestamp rawValue must be an integer in [0,31], got ${tsRawValue}`);
+    if (!Number.isInteger(timeOffset) || timeOffset < 0 || timeOffset > 31) {
+      throw new RangeError(`reEncodeDataMessage: compressed timestamp timeOffset must be an integer in [0,31], got ${timeOffset}`);
     }
-    headerByte = 0x80 | ((msg.localType & 0x03) << 5) | (tsRawValue & 0x1f);
+    headerByte = DATA_COMPRESSED_TS_BIT | (localType << 5) | timeOffset;
   } else if (msg.raw && typeof msg.raw.length === 'number' && msg.raw.length >= 1) {
     headerByte = msg.raw[0];
   } else {
@@ -170,21 +136,11 @@ export function reEncodeDataMessage(msg) {
   }
 
   // --- compute the total message length (walk, mirroring parseDataMessage)
+  const sizeOf = (d) => (Number.isInteger(d.size) && d.size >= 0 ? d.size : 0);
   let totalLen = 1; // header byte
-  for (const fdef of def.fields) {
-    let size;
-    if (effectiveCompressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = 0;
-    } else {
-      size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
-    }
-    totalLen += size;
-  }
+  for (const fdef of def.fields) totalLen += sizeOf(fdef);
   if (Array.isArray(def.developerFields)) {
-    for (const ddef of def.developerFields) {
-      const size = Number.isInteger(ddef.size) && ddef.size >= 0 ? ddef.size : 0;
-      totalLen += size;
-    }
+    for (const ddef of def.developerFields) totalLen += sizeOf(ddef);
   }
   // Sanity: for a parse-produced message, this must equal msg.raw.length.
   // (The editor T13 keeps the message byte-length unchanged across an edit.)
@@ -209,12 +165,7 @@ export function reEncodeDataMessage(msg) {
     if (!field || !field.rawBytes) {
       throw new RangeError(`reEncodeDataMessage: msg.fields[${i}] is missing or has no rawBytes (field ${fdef.number})`);
     }
-    let size;
-    if (effectiveCompressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = 0;
-    } else {
-      size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
-    }
+    const size = sizeOf(fdef);
     if (size === 0) {
       // Variable-length field: emits no bytes (the parser stores rawBytes
       // empty and rawValue null for these; the editor T13 refuses to write
@@ -222,15 +173,14 @@ export function reEncodeDataMessage(msg) {
       // pre-set dirty flag on an unedited field).
       continue;
     }
-      // Non-253 field (or 253 in a non-effective-compressed message):
-      // emit `field.rawBytes` unchanged. The length must match `size`.
-      const rb = field.rawBytes;
-      if (typeof rb.length !== 'number' || rb.length !== size) {
-        throw new RangeError(
-          `reEncodeDataMessage: field ${fdef.number} rawBytes length ${rb.length} != definition size ${size}`
-        );
-      }
-      out.set(rb, pos);
+    // Emit `field.rawBytes` unchanged. The length must match `size`.
+    const rb = field.rawBytes;
+    if (typeof rb.length !== 'number' || rb.length !== size) {
+      throw new RangeError(
+        `reEncodeDataMessage: field ${fdef.number} rawBytes length ${rb.length} != definition size ${size}`
+      );
+    }
+    out.set(rb, pos);
     pos += size;
   }
 
@@ -243,7 +193,7 @@ export function reEncodeDataMessage(msg) {
       if (!field || !field.rawBytes) {
         throw new RangeError(`reEncodeDataMessage: dev field ${ddef.number} is missing rawBytes (msg.fields[${devStartIdx + i}])`);
       }
-      const size = Number.isInteger(ddef.size) && ddef.size >= 0 ? ddef.size : 0;
+      const size = sizeOf(ddef);
       if (size === 0) continue;
       const rb = field.rawBytes;
       if (typeof rb.length !== 'number' || rb.length !== size) {

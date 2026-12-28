@@ -1,5 +1,5 @@
 // app/js/derivations.js — T31: recomputable merge metrics from the run's
-// RETAINED records. Pure module, zero deps, Node-testable.
+// RETAINED records. Pure module, Node-testable.
 //
 // Scope (tasks/T31.md rev 2.1):
 //   - `normalizedPower(records)` — canonical WKO/Garmin definition, PINNED:
@@ -28,6 +28,8 @@
 // never claimed byte-identical to device output (measured residuals on the
 // bundled sample: lap NP 0.76 / 1.35 W).
 
+import { messageTime } from './times.js';
+
 /** Record (20) field numbers: power and timestamp. */
 export const RECORD_POWER_FIELD = 7;
 export const RECORD_TIMESTAMP_FIELD = 253;
@@ -49,11 +51,10 @@ export function finitePowerSamples(records) {
   for (const rec of records) {
     if (!rec || !Array.isArray(rec.fields)) continue;
     let power = null;
-    let ts = null;
+    const ts = messageTime(rec);
     for (const f of rec.fields) {
       if (!f || f.isDeveloper || !f.def) continue;
       if (f.def.number === RECORD_POWER_FIELD && typeof f.value === 'number' && Number.isFinite(f.value)) power = f.value;
-      else if (f.def.number === RECORD_TIMESTAMP_FIELD && typeof f.value === 'number' && Number.isFinite(f.value)) ts = f.value;
     }
     if (power !== null && ts !== null) out.push({ power, ts });
   }

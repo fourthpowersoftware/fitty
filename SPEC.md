@@ -53,6 +53,7 @@ Small, single-purpose files. Each module has one job and only imports what it ne
 | `app/js/parser.js` | Header parsing + definition/data message state machine. Produces the decoded `FitFile` model and records each message's raw byte range. Handles all header sizes, joined recordings, compressed timestamps, architecture, bit-packing, dev fields, unknown types. | buffer, profile, crc16 |
 | `app/js/encoder.js` | Lossless re-encoder: for each recording, raw-copy untouched messages, re-encode dirty ones, rebuild the header (recompute `dataCrc`, keep a zero one) and append the CRC; then the stray bytes. | buffer, crc16, recordings |
 | `app/js/recordings.js` | The recordings of a file, one or many, and which of them had a wrong checksum. | crc16 |
+| `app/js/times.js` | The time of a message, listed or from a compressed header, and whether a change would move later ones. | — |
 | `app/js/aggregator.js` | Prefix-rule engine: `recalcSummary(summaryMesg, recordMesgs, options)` computes summary fields from record fields by name-prefix rule (T29: accumulation-aware `total_*` via `options.accumulatedBaselines`). No per-field hardcoding. | profile |
 | `app/js/editor.js` | High-level edit API: `setField`, `deleteField`, `recalcSession`, `recalcLap`. Marks the affected `DataMessage` dirty. | parser, aggregator |
 | `app/js/ui.js` | DOM binding for the web app: load a file into a `FitFile`, render the message table, render a message's field inspector, trigger save (Blob download) via the encoder. Row/inspector **data shaping is kept in pure functions** (separate from DOM writes) so it is unit-testable in Node. | index, buffer, profile |
@@ -145,6 +146,8 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
   offset: number;
   localType: number;         // 0..15
   compressedTimestamp: boolean; // header byte bit 7
+  timeOffset?: number;       // only when compressed: the 5 bits, 0..31 (§6.4)
+  headerTime?: number | null; // only when compressed: the full time they stand for
   definition: DefinitionMessage; // back-reference (the active def for this localType)
   fields: FieldData[];       // decoded values, in wire order
   dirty: boolean;            // false ⇒ encoder must emit `raw` unchanged
@@ -205,13 +208,16 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 - `scale`/`offset` come from profile lookup, and are `null` when unknown.
 
 ### 6.4 Compressed timestamp headers
-HEADER-ONLY Garmin model:
-- The 5-bit time offset lives in header bits 0–4; the local type is in bits 6–5.
-- Field 253 consumes **0 payload bytes**.
-- Resolve against the previous timestamp: `prevLow = prev % 32`, `base = prev - prevLow`, `value = offset >= prevLow? base + offset : base + 32 + offset`.
-- No finite prior timestamp → value `null` plus a warning.
-- A compressed header with no 253 field in its definition → payload decodes normally, plus a warning.
-- The encoder rebuilds the header as `0x80 | ((localType & 3) << 5) | (rawValue & 0x1f)` and emits 0 bytes for field 253.
+This replaces the model of Milestone 1, which gave field 253 no payload bytes and a message without field 253 no time. Garmin's own example has a layout without field 253, and outside readers take the bytes of a listed one from the payload.
+
+- The low 5 bits of the message's time live in header bits 0–4; the local type is in bits 6–5. That time is **not a field** of the message. The parser leaves it on the message as `timeOffset` (0..31) and `headerTime` (seconds, or `null`).
+- The payload holds exactly the fields the definition lists, field 253 included when it is one of them.
+- Resolve against the time of the last message that had one, full or compressed, in the same recording: `prevLow = prev % 32`, `base = prev - prevLow`, `time = offset >= prevLow ? base + offset : base + 32 + offset`.
+- No earlier time → `headerTime` is `null`, plus one warning per recording.
+- A message that also lists a time has the listed one. When the header disagrees, one warning per recording.
+- Everything that needs a time (table, chart, recalculation, merge) asks `messageTime(msg)` in `app/js/times.js`. The inspector shows a header time first, read-only, with the reason.
+- **Edits.** The 5 bits are part of the time itself, so rewriting a later header can't make up for an earlier change. An edit or a lap merge after which a later header would resolve to another time is refused, and changes nothing. Field 253 of a message with a compressed header can't be edited, because the header repeats part of it.
+- The encoder rebuilds the header as `0x80 | (localType << 5) | timeOffset`.
 
 ### 6.5 Bit-packed fields
 A `FieldDef` with `offset < 8` (and `size == 1`) is bit-packed: `offset` is a **bit offset** within a shared byte. `buffer.readBits(byte, bitOffset, numBits, endian)` extracts it.
@@ -221,7 +227,7 @@ Read `messageType`, multi-byte integers, and floats with the endianness from the
 
 ### 6.7 CRC-16 (FF01)
 - 16-entry nibble table (values determined by the polynomial; implemented in `app/js/crc16.js`), initial value 0x0000.
-- **Header `dataCrc`** (14-byte headers only) = CRC over bytes 0..11.
+- **Header `dataCrc`** (not in 12-byte headers) = CRC over bytes 0..11 only, however long the header.
 - **File CRC** = CRC over `header + data` (i.e. everything except the final 2 bytes), stored little-endian at the end of the recording.
 
 ### 6.8 Joined recordings and stray bytes
@@ -262,8 +268,8 @@ This satisfies Constraint 5: the same code handles `total_distance`, `avg_hr`, `
 
 Which records belong to a summary is **bounded** (an unbounded scope over-included multi-session files and left lap baselines undefined):
 
-- **Timestamp mode** (the target summary carries a finite field-253 timestamp): the boundary is the nearest preceding summary's timestamp. Session recalc: the nearest preceding session (else −∞). Lap recalc: the nearest preceding lap — unless a session (18) message lies between that lap and the target in message order, in which case the session is the activity boundary. The scope is the type-20 records with `boundary < ts ≤ target.ts`; records without a finite timestamp are excluded (unplaceable). The **baseline** for accumulated fields is the last finite value AT/BEFORE the boundary, and is always 0 when the scope starts at activity start (a preceding session means a new activity — the odometer resets).
-- **Fallback mode** (the target carries no finite field-253 timestamp — synthetic fixtures): the message-order equivalent. The boundary is the first same-kind summary encountered walking backward from the target (lap recalc: a preceding lap — unless a session is encountered before any lap, in which case it is an activity boundary); the scope is the type-20 records between the boundary and the target.
+- **Timestamp mode** (the target summary has a time, §6.4): the boundary is the nearest preceding summary's timestamp. Session recalc: the nearest preceding session (else −∞). Lap recalc: the nearest preceding lap — unless a session (18) message lies between that lap and the target in message order, in which case the session is the activity boundary. The scope is the type-20 records with `boundary < ts ≤ target.ts`; records without a finite timestamp are excluded (unplaceable). The **baseline** for accumulated fields is the last finite value AT/BEFORE the boundary, and is always 0 when the scope starts at activity start (a preceding session means a new activity — the odometer resets).
+- **Fallback mode** (the target has no time — synthetic fixtures): the message-order equivalent. The boundary is the first same-kind summary encountered walking backward from the target (lap recalc: a preceding lap — unless a session is encountered before any lap, in which case it is an activity boundary); the scope is the type-20 records between the boundary and the target.
 
 The editor computes scope + baselines in `selectRecordsInScope` and passes them to the aggregator as `options.accumulatedBaselines` (default `{}` — backward compatible). An empty scope recalculates nothing at the editor level; the UI (`tryRecalc`) surfaces that as a friendly error instead of a silent no-op.
 
@@ -284,7 +290,6 @@ The parser is **permissive**: it must never throw on a conforming-but-odd file; 
 - **Truncated / trailing partial message**: stop at `dataSize`, warn.
 - **Joined recordings, stray bytes**: handled per §6.8.
 - **Compressed timestamp**: handled per §6.4.
-- **Multiple `time-from-epoch` messages**: use the earliest as the reference.
 
 Every edge case above must round-trip byte-for-byte when unedited, per §5.1.
 

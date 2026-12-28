@@ -194,7 +194,7 @@ console.log('T19 — Web UI: editing (pure helpers)');
   assert.deepEqual(fieldEditability(plain, num(0x02, 5, { size: 0 })),
     { editable: false, reason: 'variable-length (size 0) field', kind: 'none' }, 'size 0 (variable-length)');
   assert.deepEqual(fieldEditability({ compressedTimestamp: true }, num(0x02, 253)),
-    { editable: false, reason: 'compressed-timestamp field 253 stores a relative offset, not a full value', kind: 'none' }, 'compressed-timestamp 253');
+    { editable: false, reason: "the message header repeats the last 5 bits of this time, so it can't be changed by itself", kind: 'none' }, 'compressed-timestamp 253');
   assert.equal(fieldEditability(plain, num(0x02, 253)).editable, true, 'NON-compressed 253 stays editable');
   assert.deepEqual(fieldEditability(plain, num(0x02, 5, { endianness: 'x' })),
     { editable: false, reason: 'no usable endianness', kind: 'none' }, 'no usable endianness');

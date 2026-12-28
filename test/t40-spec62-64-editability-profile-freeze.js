@@ -23,6 +23,7 @@ import {
   __fieldInfo,
 } from '../app/js/profile.js';
 import { crc16 } from '../app/js/crc16.js';
+import { messageTime } from '../app/js/times.js';
 
 let passed = 0;
 function check(name, fn) {
@@ -134,13 +135,15 @@ function buildMultiElementFile() {
 }
 
 function buildCompressedChainFile(offset, compressedPayload) {
-  const definition = buildDefinitionMessage(1, 20, [
-    [253, 4, 0x06],
+  const plainDefinition = buildDefinitionMessage(0, 20, [
+    [253, 4, 0x86],
     [3, 1, 0x02],
   ]);
-  const plain = plainData(1, [...u32LE(1000), 70]);
+  const plain = plainData(0, [...u32LE(1000), 70]);
+  // As in Garmin's example: under a compressed header, the layout has no field 253.
+  const definition = buildDefinitionMessage(1, 20, [[3, 1, 0x02]]);
   const compressed = compressedData(1, offset, compressedPayload);
-  return buildFitFile([definition, plain, compressed]);
+  return buildFitFile([plainDefinition, plain, definition, compressed]);
 }
 
 check('message header decode: plain and compressed', () => {
@@ -233,12 +236,9 @@ check('readCompressedTimestamp ignores size and warnings', () => {
   assert.deepEqual(second, first);
 });
 
-check('parseDataMessage compressed 253 resolution', () => {
+check('parseDataMessage compressed time resolution', () => {
   const definition = parseDefinitionMessage(
-    buildDefinitionMessage(1, 20, [
-      [253, 4, 0x06],
-      [3, 1, 0x02],
-    ]),
+    buildDefinitionMessage(1, 20, [[3, 1, 0x02]]),
     0,
   );
 
@@ -247,60 +247,61 @@ check('parseDataMessage compressed 253 resolution', () => {
     timeFromEpoch: 1000,
     warnings,
   });
-  assert.equal(fieldOf(msg, 253).value, 1029);
+  assert.equal(messageTime(msg), 1029);
   assert.equal(fieldOf(msg, 3).value, 71);
+  assert.deepEqual(warnings, []);
 
   warnings = [];
   msg = parseDataMessage(Uint8Array.from([0xa8, 72]), 0, definition, {
     timeFromEpoch: 1000,
     warnings,
   });
-  assert.equal(fieldOf(msg, 253).value, 1000);
+  assert.equal(messageTime(msg), 1000);
   assert.equal(fieldOf(msg, 3).value, 72);
+  assert.deepEqual(warnings, []);
 
   warnings = [];
   msg = parseDataMessage(Uint8Array.from([0xa5, 71]), 0, definition, { warnings });
-  assert.equal(fieldOf(msg, 253).value, null);
+  assert.equal(messageTime(msg), null);
   assert.ok(warnings.some((w) => String(w).includes('no prior')));
 
-  const noTimestampDefinition = parseDefinitionMessage(
-    buildDefinitionMessage(1, 20, [[3, 1, 0x02]]),
+  // A layout that lists 253 has it in the payload, like any other field.
+  const listedDefinition = parseDefinitionMessage(
+    buildDefinitionMessage(1, 20, [[253, 4, 0x06], [3, 1, 0x02]]),
     0,
   );
   warnings = [];
-  msg = parseDataMessage(Uint8Array.from([0xa5, 77]), 0, noTimestampDefinition, {
+  msg = parseDataMessage(Uint8Array.from([0xa5, ...u32LE(1029), 77]), 0, listedDefinition, {
     timeFromEpoch: 1000,
     warnings,
   });
+  assert.equal(fieldOf(msg, 253).value, 1029);
   assert.equal(fieldOf(msg, 3).value, 77);
-  assert.ok(warnings.length > 0);
+  assert.deepEqual(warnings, []);
 });
 
 check('full-parse compressed chain and first-compressed no prior', () => {
   const parsed5 = parse(buildCompressedChainFile(5, [71]));
   const msgs5 = dataMessages(parsed5, 20);
   assert.equal(msgs5.length, 2);
-  assert.equal(fieldOf(msgs5[0], 253).value, 1000);
+  assert.equal(messageTime(msgs5[0]), 1000);
   assert.equal(fieldOf(msgs5[0], 3).value, 70);
-  assert.equal(fieldOf(msgs5[1], 253).value, 1029);
+  assert.equal(messageTime(msgs5[1]), 1029);
   assert.equal(fieldOf(msgs5[1], 3).value, 71);
 
   const parsed8 = parse(buildCompressedChainFile(8, [72]));
   const msgs8 = dataMessages(parsed8, 20);
   assert.equal(msgs8.length, 2);
-  assert.equal(fieldOf(msgs8[1], 253).value, 1000);
+  assert.equal(messageTime(msgs8[1]), 1000);
   assert.equal(fieldOf(msgs8[1], 3).value, 72);
 
   const firstOnly = buildFitFile([
-    buildDefinitionMessage(1, 20, [
-      [253, 4, 0x06],
-      [3, 1, 0x02],
-    ]),
+    buildDefinitionMessage(1, 20, [[3, 1, 0x02]]),
     compressedData(1, 5, [71]),
   ]);
   const parsedFirst = parse(firstOnly);
   const firstMsg = findData(parsedFirst, 20);
-  assert.equal(fieldOf(firstMsg, 253).value, null);
+  assert.equal(messageTime(firstMsg), null);
   assert.equal(fieldOf(firstMsg, 3).value, 71);
   assert.ok(parsedFirst.warnings.some((w) => String(w).includes('no prior')));
 });

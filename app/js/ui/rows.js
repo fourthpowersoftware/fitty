@@ -7,6 +7,7 @@
  */
 
 import { getMessageName } from '../profile.js';
+import { messageTime } from '../times.js';
 import { hex4 } from './format.js';
 
 
@@ -33,18 +34,14 @@ export function messageName(type) {
  *   - name   : profile name, or `0x%04X (unknown)` for uncovered types.
  *   - count  : number of DATA messages of this type (0 when only a
  *              definition is present).
- *   - first  : the first finite timestamp (global field 253, non-developer,
- *              file order) among the type's data messages, in epoch seconds —
+ *   - first  : the first time (listed in field 253 or from a compressed
+ *              header, file order) among the type's data messages, in epoch seconds —
  *              null when no data message carries one (e.g. file_id has no
- *              timestamp field, or a compressed-timestamp value is
- *              unresolvable because no timestamp precedes it).
+ *              timestamp field, or a compressed header has no time before it).
  *   - last   : the last such timestamp (file order), or null.
  *
- * Timestamps: a compressed-timestamp message's 253 field holds the absolute
- * epoch seconds when the parser resolved it against the previous-message
- * chain (T23; a time-from-epoch message seeds the chain); a plain uint32
- * timestamp decodes directly (scale 1, offset 0). Any non-finite `value`
- * (null / undefined) is treated as "no timestamp for that message".
+ * Times come from `messageTime` (times.js), so messages with a compressed
+ * header count like any other.
  *
  * Does not mutate the input FitFile.
  *
@@ -77,14 +74,10 @@ export function buildRows(fitFile) {
     if (msg.kind !== 'data') continue;
     row.count += 1;
 
-    // Global field 253 (timestamp), non-developer. FieldData = { index, def,
-    // rawBytes, rawValue, value } — the field's global number is `f.def.number`.
-    const tsField = Array.isArray(msg.fields)
-      ? msg.fields.find((f) => f && f.def && f.def.number === 253 && !f.isDeveloper) || null
-      : null;
-    if (tsField && typeof tsField.value === 'number' && Number.isFinite(tsField.value)) {
-      if (row.first === null) row.first = tsField.value;
-      row.last = tsField.value;
+    const time = messageTime(msg);
+    if (time !== null) {
+      if (row.first === null) row.first = time;
+      row.last = time;
     }
   }
 
@@ -94,8 +87,7 @@ export function buildRows(fitFile) {
 // --- T23 Save-merge resolution (pure, Node-testable) -------------------------
 
 /**
- * T23 — the record (20) data messages with a finite decoded timestamp (field
- * 253), in file order: the exact filter buildProfileData applies to its
+ * T23 — the record (20) data messages with a time, in file order: the exact filter buildProfileData applies to its
  * points, so T21/T22 region point indices map back to record messages 1:1.
  * @param {object} fitFile a parsed FitFile ({ messages: [...] })
  * @returns {object[]} record data messages with a finite timestamp, file order
@@ -108,10 +100,7 @@ export function recordMsgsWithTs(fitFile) {
   const out = [];
   for (const m of fitFile.messages) {
     if (!m || m.kind !== 'data' || !m.definition || m.definition.messageType !== 20) continue;
-    const f = Array.isArray(m.fields)
-      ? m.fields.find((x) => x && x.def && x.def.number === 253 && !x.isDeveloper)
-      : null;
-    if (f && typeof f.value === 'number' && Number.isFinite(f.value)) out.push(m);
+    if (messageTime(m) !== null) out.push(m);
   }
   return out;
 }

@@ -14,6 +14,10 @@ import { setField, deleteField, recalcSession, recalcLap, recordsInScopeCount } 
 import { buildInspectorGroups } from './inspector.js';
 
 
+/** Why a time from a compressed header, or one it repeats, can't be edited. */
+const HEADER_TIME_REASON = 'comes from the message header, which stores only the last 5 bits; the rest follows from the message before';
+const COMPRESSED_FIELD_REASON = 'the message header repeats the last 5 bits of this time, so it can\'t be changed by itself';
+
 // --- T19: field editing (pure, Node-testable) ---------------------------------
 
 /**
@@ -22,8 +26,8 @@ import { buildInspectorGroups } from './inspector.js';
  * never offers an edit the library would reject:
  *   - developer (trailing dev-block) field → not editable (raw only, SPEC §8);
  *   - size-0 (variable-length) field → not editable;
- *   - field 253 of a compressed-timestamp message → not editable (its wire
- *     form is a 5-bit offset in the header byte, not a payload value);
+ *   - field 253 of a compressed-timestamp message → not editable (the header
+ *     byte repeats its low 5 bits, so the two would disagree);
  *   - base type 0x0d (byte) or unknown (≥ 0x11) → not editable (raw only);
  *   - no usable endianness ('le'/'be') → not editable;
  *   - base 0x07 (string) → kind 'string'; every other writable base → 'number'.
@@ -48,7 +52,7 @@ export function fieldEditability(msg, field) {
   if (msg && msg.compressedTimestamp === true && def.number === 253) {
     return {
       editable: false,
-      reason: 'compressed-timestamp field 253 stores a relative offset, not a full value',
+      reason: COMPRESSED_FIELD_REASON,
       kind: 'none',
     };
   }
@@ -118,6 +122,17 @@ export function buildEditableRows(dataMessage, fitFile = null) {
           inputKind: null,
           inputValue: null,
         });
+      });
+      continue;
+    }
+    if (group.headerTime) {
+      output.push({
+       ...group.rows[0],
+        fieldNumber: null,
+        editable: false,
+        reason: HEADER_TIME_REASON,
+        inputKind: null,
+        inputValue: null,
       });
       continue;
     }

@@ -13,6 +13,7 @@ import { getFieldInfo } from '../profile.js';
 import { bytesToHex, hex2 } from './format.js';
 import { expandBitPackedComponents } from '../parser.js';
 import { readBits } from '../buffer.js';
+import { TIMESTAMP_FIELD_NUMBER, listedTime } from '../times.js';
 
 
 // --- T12: field inspector (pure, Node-testable) -----------------------------
@@ -128,6 +129,9 @@ function resolveDeveloperUnit(fitFile, developerDataIndex, fieldNumber) {
  *   unit   : regular field — the profile unit, or "" when there is none.
  *            developer field — from fieldDescription (206) (see
  *            resolveDeveloperUnit).
+ *
+ * A message whose time comes from its compressed header (SPEC §6.4) has one row
+ * more, in front: that time, with the header byte as `raw`.
  *
  * `buildInspectorData(msg)` without a fitFile is still complete for regular
  * fields; developer-field vendors fall back to 0x0000 and their units to "".
@@ -298,7 +302,7 @@ export function buildInspectorGroups(dataMessage, fitFile = null) {
       : null;
   const state = buildAccumulationState(dataMessage, fitFile);
 
-  return dataMessage.fields.map((f) => {
+  const groups = dataMessage.fields.map((f) => {
     if (!f || typeof f!== 'object' ||!f.def) {
       return {
         field: f || null,
@@ -381,6 +385,25 @@ export function buildInspectorGroups(dataMessage, fitFile = null) {
       packed: false,
     };
   });
+
+  // SPEC §6.4 — a time that comes from the header is no field, but it is the
+  // time everything else goes by, so it leads the list, marked as such.
+  if (dataMessage.compressedTimestamp === true && listedTime(dataMessage) === null) {
+    const info = messageType!= null? getFieldInfo(messageType, TIMESTAMP_FIELD_NUMBER) : null;
+    groups.unshift({
+      field: null,
+      rows: [{
+        name: info && info.name? info.name : 'timestamp',
+        raw: dataMessage.raw && dataMessage.raw.length? bytesToHex(dataMessage.raw.subarray(0, 1)) : '',
+        value: inspectorValue(dataMessage.headerTime),
+        unit: info && info.unit? info.unit : 's',
+      }],
+      fieldNumbers: [null],
+      packed: false,
+      headerTime: true,
+    });
+  }
+  return groups;
 }
 
 export function buildInspectorData(dataMessage, fitFile = null) {

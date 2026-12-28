@@ -107,9 +107,10 @@ const body = concatBytes(
     0x64, 0x00, 0xff, 0xff, 0x2c, 0x01,
     0xaa, 0xbb, 0xcc,
   ]),
-  // 5) Compressed data LT2, timeOffset 5.
+  // 5) Compressed data LT2, timeOffset 5. The layout lists 253, so the payload has it: 1029.
   Uint8Array.from([
     0xc5,
+    0x05, 0x04, 0x00, 0x00,
     0x79,
     0xf5, 0x01,
     0x35, 0x12,
@@ -124,9 +125,10 @@ const body = concatBytes(
     0x03, 0x01, 0x02,
     0x06, 0x06, 0x84,
   ]),
-  // Compressed data LT3, timeOffset 10.
+  // Compressed data LT3, timeOffset 10, and 253 = 1034 in the payload (big-endian).
   Uint8Array.from([
     0xea,
+    0x00, 0x00, 0x04, 0x0a,
     0x0a, 0x28,
     0x82,
     0x03, 0xe8, 0x07, 0xd0, 0xff, 0xff,
@@ -305,7 +307,8 @@ test('LT2 compressed record wraps timestamp and resolves developer fields', () =
   assert.strictEqual(message.raw[0], 0xc5);
   assert.strictEqual(message.compressedTimestamp, true);
   assert.strictEqual(message.localType, 2);
-  assert.strictEqual(regularField(message, 253).rawValue, 5);
+  assert.strictEqual(message.timeOffset, 5);
+  assert.strictEqual(message.headerTime, 1029);
   assert.strictEqual(regularField(message, 253).value, 1029);
   assert.strictEqual(regularField(message, 3).value, 121);
   assert.strictEqual(regularField(message, 6).rawValue, 501);
@@ -330,7 +333,8 @@ test('LT3 big-endian definition and compressed record decode arrays', () => {
   assert.strictEqual(message.raw[0], 0xea);
   assert.strictEqual(message.compressedTimestamp, true);
   assert.strictEqual(message.localType, 3);
-  assert.strictEqual(regularField(message, 253).rawValue, 10);
+  assert.strictEqual(message.timeOffset, 10);
+  assert.strictEqual(message.headerTime, 1034);
   assert.strictEqual(regularField(message, 253).value, 1034);
   assert.strictEqual(regularField(message, 2).rawValue, 2600);
   assert.strictEqual(regularField(message, 2).value, 20);

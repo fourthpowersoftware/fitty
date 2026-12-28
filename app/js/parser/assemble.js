@@ -11,26 +11,16 @@
  *   in order, threading localType definitions, the compressed-timestamp chain
  *   base, and a permissive-warnings array; the lossless raw-preservation
  *   invariant is `header + every msg.raw + fileCrc === bytes`.
- *   T23 — the chain base is the PREVIOUS message's resolvable timestamp (FIT
- *   semantics): seeded by a time-from-epoch message's field 0 and advanced by
- *   every message carrying a resolvable timestamp. (T07 resolved every
- *   compressed timestamp against the EARLIEST TFE instead; T23's merge
- *   renormalization requires the true previous-message chain.)
+ *   T23 — the chain base is the time of the message before that had one, listed
+ *   or from a compressed header (times.js, SPEC §6.4).
  */
 
 import { parseHeader, checkIntegrity, hasFitHeaderAt } from './header.js';
 import { parseDefinitionMessage } from './definition.js';
-import { parseDataMessage, TIMESTAMP_FIELD_NUMBER } from './data.js';
+import { parseDataMessage } from './data.js';
+import { messageTime } from '../times.js';
 import { __messageNames, __baseTypeNames } from '../profile.js';
 
-// Global message number of the time-from-epoch (TFE) message. T23: a TFE's
-// field 0 SEEDS the compressed-timestamp chain base (FIT resolves relative
-// seconds against the previous message's timestamp; a TFE is the canonical
-// "previous timestamp" at a file start). (profile.js carries no global-129
-// entry, so the sample ride has no TFE; only synthetic files exercise this.)
-const TIME_FROM_EPOCH_MESG = 129;
-// Within a TFE message, field 0 is the "local timestamp" (epoch seconds).
-const TFE_FIELD = 0;
 // The trailing checksum of every recording.
 const FILE_CRC_SIZE = 2;
 // Local types 0..15 (the low nibble of a message header byte).
@@ -83,7 +73,7 @@ function looksLikeFit(bytes) {
  *
  * **Permissive (SPEC §8) — never throws** on a conforming-but-odd file:
  * unknown global message types, unknown base types, developer-data fields,
- * size-0 variable-length fields, missing TFE, and CRC mismatches are all
+ * size-0 variable-length fields, and CRC mismatches are all
  * recorded as warnings; the message's `raw` bytes are always preserved so the
  * encoder can round-trip untouched. Only a structurally impossible input
  * (null / not a byte sequence) returns a partial result with a warning rather
@@ -158,9 +148,8 @@ export function parse(bytes) {
  * Parse the one recording that starts at `start`.
  *
  * Walks its data section in order, threading the active definition per local
- * type (0..15), the compressed-timestamp chain base (T23: the previous
- * message's resolvable timestamp, seeded by message-129 field 0), and a
- * permissive-warnings array. Definitions and data messages are kept
+ * type (0..15), the compressed-timestamp chain base (T23: the
+ * time of the last message that had one), and a permissive-warnings array. Definitions and data messages are kept
  * interleaved, in file order, in `messages[]`. Message offsets, and offsets
  * named in warnings, count from the start of the file.
  *
@@ -206,14 +195,10 @@ function parseRecording(bytes, start, isLater) {
   // happens after a 206 message is parsed, so it only affects later data.
   const fieldDescriptions = new Map();
   const localDefs = new Array(NUM_LOCAL_TYPES).fill(null);
-  // T23 — the compressed-timestamp chain base: the resolvable absolute
-  // timestamp of the most recent message so far. A compressed timestamp
-  // resolves against the PREVIOUS message's timestamp (FIT semantics), so the
-  // base is seeded by a TFE's field 0 and advanced by every message with a
-  // resolvable timestamp (a plain 253, a resolved compressed 253, or a TFE).
-  // (T07 threaded the EARLIEST TFE for every message instead; with a single
-  // TFE — the real-world case — the two models agree.)
+  // T23 — the compressed-timestamp chain base: the time of the last message that
+  // had one, listed or from its own header.
   let chainBase = null;
+  const seen = {}; // header-time problems already reported for this recording
 
   let pos = dataStart;
   // Guard: the walk may run to the data section's declared end, but never past
@@ -286,7 +271,7 @@ function parseRecording(bytes, start, isLater) {
 
     let data;
     try {
-      data = parseDataMessage(view, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions });
+      data = parseDataMessage(view, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions, seen });
     } catch (err) {
       warnings.push(`parse: data message at offset ${pos} (localType ${localType}) failed to parse (${err.message}); stopping walk`);
       walkIncomplete = true;
@@ -324,21 +309,8 @@ function parseRecording(bytes, start, isLater) {
       }
     }
 
-    // T23 — advance the chain base: a TFE contributes its field 0; any other
-    // data message contributes its own resolvable timestamp (field 253's
-    // decoded value — absolute when plain, base+offset when the parser
-    // resolved a compressed offset). Unresolvable/absent → the base stands.
-    if (def.messageType === TIME_FROM_EPOCH_MESG) {
-      const tfeField = (data.fields || []).find((f) => f.def.number === TFE_FIELD && !f.isDeveloper);
-      if (tfeField && typeof tfeField.rawValue === 'number' && Number.isFinite(tfeField.rawValue)) {
-        chainBase = tfeField.rawValue;
-      }
-    } else {
-      const tsField = (data.fields || []).find((f) => f.def.number === TIMESTAMP_FIELD_NUMBER && !f.isDeveloper);
-      if (tsField && typeof tsField.value === 'number' && Number.isFinite(tsField.value)) {
-        chainBase = tsField.value;
-      }
-    }
+    // T23 — advance the chain base: a message without a time leaves it as it is.
+    chainBase = messageTime(data) ?? chainBase;
 
     pos += data.raw.length;
   }

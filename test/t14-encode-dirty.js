@@ -326,7 +326,7 @@ function pass(name) {
   ]);
   const def2 = Uint8Array.from([
     0x42, 0x00, 0x00, 0x00, 0x04, 0x02,
-    0xfd, 0x04, 0x06, // f0: num 253, size 4, u32 (header-only compressed ts)
+    0xfd, 0x04, 0x06, // f0: num 253, size 4, u32
     0x14, 0x02, 0x04, // f1: num 20, size 2, u16
   ]);
   const def3 = Uint8Array.from([
@@ -360,7 +360,8 @@ function pass(name) {
   ]);
   const data2 = Uint8Array.from([
     0xc5, // header: compressed ts, localType 2, timeOffset 5
-    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513 (253 contributes no wire bytes)
+    0x05, 0x04, 0x00, 0x00, // field 253 (u32) = 1029; its low 5 bits are the header's 5
+    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513
   ]);
   const data3 = Uint8Array.from([
     0x03, // header: data, localType 3
@@ -443,8 +444,8 @@ function pass(name) {
   const newRaw20 = new Uint8Array([0x34, 0x12]); // 0x1234 LE
   f20.rawBytes = newRaw20;
   f20.rawValue = 0x1234;
-  // in-msg offset of field 20 = 1 (header only; 253 has no wire bytes) = 1.
-  const inMsgOff20 = 1;
+  // in-msg offset of field 20 = 1 (header) + 4 (field 253) = 5.
+  const inMsgOff20 = 5;
   d2.raw = concat([
     d2.raw.subarray(0, inMsgOff20),
     newRaw20,
@@ -461,7 +462,7 @@ function pass(name) {
   assert.ok(bytesEqual(encoded3, expected3), 'synthetic: encode(fit) with dirty data0+data1+data2 equals canonical triple-spliced file');
 
   const re2 = reEncodeDataMessage(d2);
-  assert.ok(bytesEqual(re2, d2.raw), 'synthetic: reEncodeDataMessage(data2 compressed-ts) === data2.raw (ts byte 0x35 preserved)');
+  assert.ok(bytesEqual(re2, d2.raw), 'synthetic: reEncodeDataMessage(data2 compressed-ts) === data2.raw (header byte 0xc5 preserved)');
 
   // --- (4d) data3 (dev block): mark field 5 (u8) dirty.
   const f5 = fieldByNum(d3, 5);
@@ -593,13 +594,12 @@ function pass(name) {
 }
 
 // =============================================================================
-// (7) Dirty compressed-timestamp message: header-only — the 253 field
-//     contributes no wire bytes; rawValue lives in the header byte.
+// (7) Dirty compressed-timestamp message: the header byte is rebuilt from
+//     localType and timeOffset; the payload is the layout's fields.
 // =============================================================================
 {
-  // 2 fields: 253 (u32, size 4, header-only compressed ts) + 20 (u16, size 2), LE, localType 2.
+  // 1 field: 20 (u16, size 2), LE, localType 2. The time is in the header only.
   const defFields = [
-    { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
     { number: 20, size: 2, baseType: 0x04, baseTypeRaw: 0x04, scale: 1, offset: 0, endianness: 'le', devId: null },
   ];
   const definition = {
@@ -610,22 +610,21 @@ function pass(name) {
     architecture: 0,
     endianness: 'le',
     messageType: 0x0800,
-    numFields: 2,
+    numFields: 1,
     fields: defFields,
     developerFields: [],
     size: 0,
   };
   const fields = [
-    // 253: header-only — rawValue = timeOffset 5, rawBytes empty (no wire bytes).
-    { index: 0, def: defFields[0], rawBytes: new Uint8Array(0), rawValue: 5, value: null },
     // 20: rawValue 0x0201 LE = 513; rawBytes = 01 02.
-    { index: 1, def: defFields[1], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
+    { index: 0, def: defFields[0], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
   ];
   const msg = {
     raw: new Uint8Array([0xc5, 0x01, 0x02]),
     offset: 0,
     localType: 2,
     compressedTimestamp: true,
+    timeOffset: 5,
     definition,
     fields,
     dirty: true,
@@ -636,21 +635,20 @@ function pass(name) {
   assert.ok(bytesEqual(re, expected), 'compressed-ts: reEncodeDataMessage matches expected 3-byte sequence (0xc5 01 02)');
   assert.ok(bytesEqual(re, msg.raw), 'compressed-ts: reEncodeDataMessage === msg.raw');
 
-  // Also: localType 3, timeOffset 31 -> header 0xff, 253 still contributes no bytes.
+  // Also: localType 3, timeOffset 31 -> header 0xff.
   const def3Fields = [
-    { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
     { number: 20, size: 2, baseType: 0x04, baseTypeRaw: 0x04, scale: 1, offset: 0, endianness: 'le', devId: null },
   ];
   const def3 = {...definition, localType: 3, fields: def3Fields, developerFields: [] };
   const f3 = [
-    { index: 0, def: def3Fields[0], rawBytes: new Uint8Array(0), rawValue: 31, value: null },
-    { index: 1, def: def3Fields[1], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
+    { index: 0, def: def3Fields[0], rawBytes: new Uint8Array([0x01, 0x02]), rawValue: 0x0201, value: 0x0201 },
   ];
   const msg3 = {
     raw: new Uint8Array([0xff, 0x01, 0x02]),
     offset: 0,
     localType: 3,
     compressedTimestamp: true,
+    timeOffset: 31,
     definition: def3,
     fields: f3,
     dirty: true,
@@ -659,7 +657,7 @@ function pass(name) {
   const expected3 = new Uint8Array([0xff, 0x01, 0x02]);
   assert.ok(bytesEqual(re3, expected3), 'compressed-ts (localType 3, offset 31): reEncodeDataMessage matches expected 3-byte sequence');
   assert.ok(bytesEqual(re3, msg3.raw), 'compressed-ts (localType 3): reEncodeDataMessage === msg3.raw');
-  pass('compressed-ts: header-only 253 re-encodes from rawValue into the header; rest byte-identical');
+  pass('compressed-ts: the header byte is rebuilt from timeOffset; rest byte-identical');
 }
 
 // =============================================================================
@@ -732,7 +730,7 @@ function pass(name) {
     architecture: 0,
     endianness: 'le',
     messageType: 0x0a00,
-    numFields: 2,
+    numFields: 1,
     fields: defFields,
     developerFields: [],
     size: 0,
@@ -817,7 +815,7 @@ function pass(name) {
     'localType 16: RangeError'
   );
 
-  // (10f) Compressed 253 with negative rawValue → RangeError.
+  // (10f) Compressed header with a negative timeOffset → RangeError.
   const defTs = {
     number: 253,
     size: 4,
@@ -833,26 +831,28 @@ function pass(name) {
       reEncodeDataMessage({
         localType: 0,
         compressedTimestamp: true,
-        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: -1, value: null }],
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(4), rawValue: 0, value: 0 }],
+        timeOffset: -1,
         definition: { fields: [defTs], developerFields: [] },
-        raw: new Uint8Array([0x80]),
+        raw: new Uint8Array([0x80, 0, 0, 0, 0]),
       }),
     RangeError,
-    'compressed ts negative rawValue: RangeError'
+    'compressed ts negative timeOffset: RangeError'
   );
 
-  // (10g) Compressed 253 with rawValue 32 (outside 0..31) → RangeError.
+  // (10g) Compressed header with timeOffset 32 (outside 0..31) → RangeError.
   assert.throws(
     () =>
       reEncodeDataMessage({
         localType: 0,
         compressedTimestamp: true,
-        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: 32, value: null }],
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(4), rawValue: 0, value: 0 }],
+        timeOffset: 32,
         definition: { fields: [defTs], developerFields: [] },
-        raw: new Uint8Array([0x80]),
+        raw: new Uint8Array([0x80, 0, 0, 0, 0]),
       }),
     RangeError,
-    'compressed ts rawValue 32 overflow: RangeError'
+    'compressed ts timeOffset 32 overflow: RangeError'
   );
   // (10g) Compressed localType 4 (outside 0..3) → RangeError.
   assert.throws(
@@ -860,9 +860,10 @@ function pass(name) {
       reEncodeDataMessage({
         localType: 4,
         compressedTimestamp: true,
-        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(0), rawValue: 5, value: null }],
+        fields: [{ index: 0, def: defTs, rawBytes: new Uint8Array(4), rawValue: 5, value: 5 }],
+        timeOffset: 5,
         definition: { fields: [defTs], developerFields: [] },
-        raw: new Uint8Array([0x80]),
+        raw: new Uint8Array([0x80, 0, 0, 0, 0]),
       }),
     RangeError,
     'compressed ts localType 4: RangeError'

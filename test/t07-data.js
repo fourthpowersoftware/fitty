@@ -6,7 +6,7 @@
 //   3. synthetic LE record — little-endian multi-byte reads
 //   4. size-0 (variable-length) field
 //   5. string field (base-type 0x07)
-//   6. header-only compressed timestamps (5-bit offset) + TFE resolution + fallback
+//   6. compressed timestamp headers (5-bit offset) + resolution + fallback
 //   7. bit-packed component expansion (LSB-first)
 //   8. error handling (every malformed input throws RangeError)
 //   9. the real sample file — walked end-to-end (4538 data messages, 4398
@@ -32,6 +32,7 @@ import { encode } from '../app/js/encoder.js';
 import { crc16 } from '../app/js/crc16.js';
 import { writeU16, writeU32 } from '../app/js/buffer.js';
 import { getFieldInfo } from '../app/js/profile.js';
+import { messageTime } from '../app/js/times.js';
 
 // --- byte-building helpers (big/little endian, two's-complement safe) -------
 function beU16(n) { return [(n >>> 8) & 0xff, n & 0xff]; }
@@ -378,7 +379,8 @@ assert.strictEqual(strParsed.fields[0].rawValue, 'SampleRide', `string rawValue 
 assert.strictEqual(strParsed.fields[0].value, 'SampleRide', 'string value === rawValue');
 
 // ===========================================================================
-// 6. Compressed timestamps (header-only Garmin wire model).
+// 6. Compressed timestamps: 5 bits of the time are in the header, and the
+//    payload is exactly the layout's fields.
 // 6a. readCompressedTimestamp: the offset lives solely in header bits 0-4;
 // tsFieldSize is accepted but ignored, and no following bytes are read.
 {
@@ -405,9 +407,8 @@ assert.strictEqual(strParsed.fields[0].value, 'SampleRide', 'string value === ra
 }
 const hdrDef = {
   localType: 3, reserved: 0, architecture: 0, endianness: 'le',
-  messageType: 20, numFields: 2,
+  messageType: 20, numFields: 1,
   fields: [
-    { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
     { number: 3, size: 1, baseType: 0x02, baseTypeRaw: 0x02, scale: 1, offset: 0, endianness: 'le', devId: null },
   ],
   developerFields: [],
@@ -422,59 +423,74 @@ const hdrSynth = (prev, offset, hr) => {
   assert.strictEqual(msg.compressedTimestamp, true, '6b: compressedTimestamp');
   assert.strictEqual(msg.localType, 3, '6b: localType from header');
   assert.deepStrictEqual(Array.from(msg.raw), [0xe0 | 18, 60], '6b: raw = header + ordinary field bytes only');
-  assert.deepStrictEqual(msg.fields[0].rawBytes, new Uint8Array(0), '6b: 253 consumes zero wire bytes');
-  assert.strictEqual(msg.fields[0].rawValue, 18, '6b: 253 rawValue = timeOffset');
-  assert.strictEqual(msg.fields[0].value, 1010, '6b: prev 1000 offset 18 -> 1010');
-  assert.strictEqual(msg.fields[1].rawValue, 60, '6b: heart-rate decoded from its definition size');
-  assert.strictEqual(msg.fields[1].value, 60, '6b: heart-rate value');
+  assert.strictEqual(msg.fields.length, 1, '6b: the time is no field of the message');
+  assert.strictEqual(msg.timeOffset, 18, '6b: timeOffset from the header');
+  assert.strictEqual(msg.headerTime, 1010, '6b: prev 1000 offset 18 -> 1010');
+  assert.strictEqual(msg.fields[0].rawValue, 60, '6b: heart-rate decoded from its definition size');
+  assert.strictEqual(msg.fields[0].value, 60, '6b: heart-rate value');
   assert.deepStrictEqual(warnings, [], '6b: no warnings');
 }
 {
   const { msg } = hdrSynth(1000, 6, 61);
-  assert.strictEqual(msg.fields[0].rawValue, 6, '6c: rawValue 6');
-  assert.strictEqual(msg.fields[0].value, 1030, '6c: prev 1000 offset 6 -> 1030 (wraparound)');
-  assert.strictEqual(msg.fields[1].value, 61, '6c: heart-rate value');
+  assert.strictEqual(msg.timeOffset, 6, '6c: timeOffset 6');
+  assert.strictEqual(msg.headerTime, 1030, '6c: prev 1000 offset 6 -> 1030 (wraparound)');
+  assert.strictEqual(msg.fields[0].value, 61, '6c: heart-rate value');
 }
 {
-  assert.strictEqual(hdrSynth(1010, 28, 62).msg.fields[0].value, 1020, '6d: prev 1010 offset 28 -> 1020');
-  assert.strictEqual(hdrSynth(1020, 8, 63).msg.fields[0].value, 1032, '6d: prev 1020 offset 8 -> 1032 (992+8+32)');
-  assert.strictEqual(hdrSynth(1024, 15, 64).msg.fields[0].value, 1039, '6d: prev 1024 offset 15 -> 1039');
-  assert.strictEqual(hdrSynth(1027, 5, 65).msg.fields[0].value, 1029, '6d: prev 1027 offset 5 -> 1029');
+  assert.strictEqual(hdrSynth(1010, 28, 62).msg.headerTime, 1020, '6d: prev 1010 offset 28 -> 1020');
+  assert.strictEqual(hdrSynth(1020, 8, 63).msg.headerTime, 1032, '6d: prev 1020 offset 8 -> 1032 (992+8+32)');
+  assert.strictEqual(hdrSynth(1024, 15, 64).msg.headerTime, 1039, '6d: prev 1024 offset 15 -> 1039');
+  assert.strictEqual(hdrSynth(1027, 5, 65).msg.headerTime, 1029, '6d: prev 1027 offset 5 -> 1029');
 }
 {
   const warnings = [];
   const msg = parseDataMessage(new Uint8Array([0xe0 | 9, 70]), 0, hdrDef, { timeFromEpoch: null, warnings });
   assert.strictEqual(msg.compressedTimestamp, true, '6e: compressedTimestamp');
-  assert.strictEqual(msg.fields[0].rawValue, 9, '6e: rawValue = timeOffset without a prior');
-  assert.strictEqual(msg.fields[0].value, null, '6e: no fabricated timestamp');
-  assert.deepStrictEqual(msg.fields[0].rawBytes, new Uint8Array(0), '6e: 253 rawBytes empty');
-  assert.strictEqual(msg.fields[1].value, 70, '6e: other fields decode normally');
+  assert.strictEqual(msg.timeOffset, 9, '6e: timeOffset without a prior');
+  assert.strictEqual(msg.headerTime, null, '6e: no fabricated timestamp');
+  assert.strictEqual(msg.fields[0].value, 70, '6e: other fields decode normally');
   assert.strictEqual(warnings.length, 1, '6e: exactly one warning');
   assert.match(warnings[0], /compressed timestamp/, '6e: warning mentions compressed timestamp');
   assert.match(warnings[0], /no prior/, '6e: warning mentions no prior');
 }
 {
-  const noTsDef = {
+  // A layout that lists 253: its 4 bytes are in the payload, like any other field.
+  const listedDef = {
     localType: 3, reserved: 0, architecture: 0, endianness: 'le',
-    messageType: 20, numFields: 1,
+    messageType: 20, numFields: 2,
     fields: [
+      { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
       { number: 3, size: 1, baseType: 0x02, baseTypeRaw: 0x02, scale: 1, offset: 0, endianness: 'le', devId: null },
     ],
     developerFields: [],
   };
-  const warnings = [];
-  const msg = parseDataMessage(new Uint8Array([0xe0 | 10, 71]), 0, noTsDef, { timeFromEpoch: 1000, warnings });
-  assert.strictEqual(msg.compressedTimestamp, true, '6f: compressedTimestamp');
-  assert.strictEqual(msg.localType, 3, '6f: localType from header');
-  assert.strictEqual(msg.fields.length, 1, '6f: only ordinary fields decoded');
-  assert.strictEqual(msg.fields[0].rawValue, 71, '6f: field decoded normally');
-  assert.strictEqual(msg.fields[0].value, 71, '6f: field value');
-  assert.deepStrictEqual(Array.from(msg.raw), [0xe0 | 10, 71], '6f: raw = header + payload');
+  const read = (time) => {
+    const warnings = [];
+    const bytes = [0xe0 | 10, time & 0xff, (time >> 8) & 0xff, 0, 0, 71];
+    const msg = parseDataMessage(new Uint8Array(bytes), 0, listedDef, { timeFromEpoch: 1000, warnings });
+    assert.deepStrictEqual(Array.from(msg.raw), bytes, '6f: raw = header + payload');
+    assert.strictEqual(msg.compressedTimestamp, true, '6f: compressedTimestamp');
+    assert.strictEqual(msg.localType, 3, '6f: localType from header');
+    assert.strictEqual(msg.fields[0].value, time, '6f: 253 from the payload');
+    assert.strictEqual(msg.fields[1].value, 71, '6f: field value');
+    assert.strictEqual(msg.headerTime, 1002, '6f: prev 1000 offset 10 -> 1002');
+    return warnings;
+  };
+  assert.deepStrictEqual(read(1002), [], '6f: both times agree, no warning');
+  const warnings = read(1003);
   assert.strictEqual(warnings.length, 1, '6f: exactly one warning');
-  assert.match(warnings[0], /no timestamp \(253\) field/, '6f: warning about missing 253 field');
+  assert.match(warnings[0], /lists the time 1003, but its header says 1002; the listed time is used/, '6f: warning names both');
 }
 {
-  const msg = parseDataMessage(new Uint8Array([0x03, 1000 & 0xff, (1000 >> 8) & 0xff, 0, 0, 72]), 0, hdrDef, { timeFromEpoch: null, warnings: [] });
+  const plainDef = {
+    ...hdrDef,
+    numFields: 2,
+    fields: [
+      { number: 253, size: 4, baseType: 0x06, baseTypeRaw: 0x06, scale: 1, offset: 0, endianness: 'le', devId: null },
+      ...hdrDef.fields,
+    ],
+  };
+  const msg = parseDataMessage(new Uint8Array([0x03, 1000 & 0xff, (1000 >> 8) & 0xff, 0, 0, 72]), 0, plainDef, { timeFromEpoch: null, warnings: [] });
   assert.strictEqual(msg.compressedTimestamp, false, '6g: plain header');
   assert.strictEqual(msg.fields[0].value, 1000, '6g: plain 253 from wire bytes');
   assert.strictEqual(msg.fields[1].value, 72, '6g: plain heart-rate');
@@ -942,7 +958,7 @@ for (const t of [0, 12, 18, 19, 20, 21, 23, 34, 206, 207]) {
   assert.ok(seenMsgTypes.has(t), `walk should have seen message type ${t}`);
 }
 
-// 10. Full-file encode -> parse round-trips (header-only compressed timestamps).
+// 10. Full-file encode -> parse round-trips (compressed timestamp headers).
 {
   const u32LE10 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
   const buildFitFile10 = (messages) => {
@@ -957,57 +973,61 @@ for (const t of [0, 12, 18, 19, 20, 21, 23, 34, 206, 207]) {
     const crc = crc16(body, 0, body.length);
     return Uint8Array.from([...body, crc & 0xff, (crc >> 8) & 0xff]);
   };
+  // Full times use local type 0; compressed headers use a layout without field 253.
   const def10 = Uint8Array.from([
-    0x43, 0x00, 0x00, 0x14, 0x00, 0x02,
-    0xfd, 0x04, 0x06,
+    0x40, 0x00, 0x00, 0x14, 0x00, 0x02,
+    0xfd, 0x04, 0x86,
+    0x03, 0x01, 0x02,
+    0x43, 0x00, 0x00, 0x14, 0x00, 0x01,
     0x03, 0x01, 0x02,
   ]);
-  const plain10 = (ts, hr) => Uint8Array.from([0x03,...u32LE10(ts), hr]);
+  const plain10 = (ts, hr) => Uint8Array.from([0x00,...u32LE10(ts), hr]);
   const comp10 = (offset, hr) => Uint8Array.from([0xe0 | offset, hr]);
   const def10Lt2 = Uint8Array.from([
-    0x42, 0x00, 0x00, 0x14, 0x00, 0x02,
-    0xfd, 0x04, 0x06,
+    0x40, 0x00, 0x00, 0x14, 0x00, 0x02,
+    0xfd, 0x04, 0x86,
+    0x03, 0x01, 0x02,
+    0x42, 0x00, 0x00, 0x14, 0x00, 0x01,
     0x03, 0x01, 0x02,
   ]);
-  const plain10Lt2 = (ts, hr) => Uint8Array.from([0x02,...u32LE10(ts), hr]);
   const checkRoundTrip10 = (file, expected, label) => {
     const fit = parse(file);
-    assert.deepStrictEqual(fit.messages.slice(1).map((m) => m.fields[0].value), expected, label + ': synthesized values');
+    assert.deepStrictEqual(fit.messages.filter((m) => m.kind === 'data').map(messageTime), expected, label + ': synthesized values');
     assert.deepStrictEqual(Array.from(encode(fit)), Array.from(file), label + ': encode(parse(file)) byte-equals file');
     assert.strictEqual(encode(fit).length, file.length, label + ': encode(parse(file)) length equals input length');
   };
   {
     const file = buildFitFile10([def10, plain10(1000, 60), comp10(0, 61)]);
     const fit = parse(file);
-    assert.strictEqual(fit.messages.length, 3, '10a: definition + 2 records');
-    assert.strictEqual(fit.messages[2].compressedTimestamp, true, '10a: second record compressed');
-    assert.strictEqual(fit.messages[2].fields[0].rawValue, 0, '10a: rawValue = header offset 0');
-    assert.deepStrictEqual(fit.messages[2].fields[0].rawBytes, new Uint8Array(0), '10a: 253 rawBytes empty');
-    assert.strictEqual(fit.messages[2].fields[1].value, 61, '10a: heart-rate 61');
+    assert.strictEqual(fit.messages.length, 4, '10a: 2 definitions + 2 records');
+    assert.strictEqual(fit.messages[3].compressedTimestamp, true, '10a: second record compressed');
+    assert.strictEqual(fit.messages[3].timeOffset, 0, '10a: timeOffset = header offset 0');
+    assert.strictEqual(fit.messages[3].fields.length, 1, '10a: the time is no field');
+    assert.strictEqual(fit.messages[3].fields[0].value, 61, '10a: heart-rate 61');
     checkRoundTrip10(file, [1000, 1024], '10a');
   }
   {
     const file = buildFitFile10([def10, plain10(1000, 60), comp10(18, 61), comp10(28, 62)]);
     const fit = parse(file);
-    assert.strictEqual(fit.messages[2].fields[0].value, 1010, '10b: offset 18 -> 1010');
-    assert.strictEqual(fit.messages[3].fields[0].value, 1020, '10b: offset 28 -> 1020');
+    assert.strictEqual(messageTime(fit.messages[3]), 1010, '10b: offset 18 -> 1010');
+    assert.strictEqual(messageTime(fit.messages[4]), 1020, '10b: offset 28 -> 1020');
     checkRoundTrip10(file, [1000, 1010, 1020], '10b');
   }
   {
     const file = buildFitFile10([def10, plain10(1000, 60), comp10(18, 61), plain10(2000, 63), comp10(2, 64)]);
     const fit = parse(file);
-    assert.strictEqual(fit.messages[3].fields[0].value, 2000, '10c: plain reset');
-    assert.strictEqual(fit.messages[4].fields[0].value, 2018, '10c: offset 2 from 2000 -> 2018');
+    assert.strictEqual(messageTime(fit.messages[4]), 2000, '10c: plain reset');
+    assert.strictEqual(messageTime(fit.messages[5]), 2018, '10c: offset 2 from 2000 -> 2018');
     checkRoundTrip10(file, [1000, 1010, 2000, 2018], '10c');
   }
   {
-    const file = buildFitFile10([def10Lt2, plain10Lt2(1000, 60), Uint8Array.from([0xc0, 61])]);
+    const file = buildFitFile10([def10Lt2, plain10(1000, 60), Uint8Array.from([0xc0, 61])]);
     const fit = parse(file);
-    assert.strictEqual(fit.messages[2].compressedTimestamp, true, '10d: 0xc0 is compressed, not a definition');
-    assert.strictEqual(fit.messages[2].localType, 2, '10d: 0xc0 localType 2');
-    assert.strictEqual(fit.messages[2].fields[0].rawValue, 0, '10d: rawValue = header offset 0');
-    assert.strictEqual(fit.messages[2].fields[0].value, 1024, '10d: prev 1000 offset 0 -> 1024');
-    assert.strictEqual(fit.messages[2].fields[1].value, 61, '10d: heart-rate 61');
+    assert.strictEqual(fit.messages[3].compressedTimestamp, true, '10d: 0xc0 is compressed, not a definition');
+    assert.strictEqual(fit.messages[3].localType, 2, '10d: 0xc0 localType 2');
+    assert.strictEqual(fit.messages[3].timeOffset, 0, '10d: timeOffset = header offset 0');
+    assert.strictEqual(messageTime(fit.messages[3]), 1024, '10d: prev 1000 offset 0 -> 1024');
+    assert.strictEqual(fit.messages[3].fields[0].value, 61, '10d: heart-rate 61');
     checkRoundTrip10(file, [1000, 1024], '10d');
   }
 }

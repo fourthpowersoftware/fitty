@@ -32,7 +32,6 @@ const shapes = {
   'joined with an empty recording': concat(A, buildRecording(new Uint8Array(0)), A2),
   'a 255-byte header': buildRecording(A.subarray(14, 118), { headerSize: 255 }),
 };
-delete shapes.C2; // waits for the compressed-time fix
 for (const [name, bytes] of Object.entries(shapes)) {
   test(`a save returns every byte: ${name}`, () => {
     const fitFile = parse(bytes);
