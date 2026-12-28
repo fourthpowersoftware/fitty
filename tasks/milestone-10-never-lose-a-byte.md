@@ -26,7 +26,9 @@ No export was removed or renamed.
 
 - `node test/run-all.js` without the sample ride: every file that can run passes. The 24 that need it were compared with `main` over an invented ride, and fail at the same assertions about the real one, no more and no fewer.
 - Garmin's SDK 21.223.0 reads one, two and three recordings and a zero header checksum without errors, before and after a save.
-- fitdecode 0.11.0 and fitparse 1.2.0 give the times that the rebuilt fixtures and C1 and C2 assert. Where no earlier time exists they return the bare 5 bits; Fitty shows no time.
+- fitdecode 0.11.0 and fitparse 1.2.0 give the times that the rebuilt fixtures and C1 and C2 assert. Where no earlier time exists they return the bare 5 bits; Fitty shows no time. Neither reader opens t34's developer fields, so its times were compared with those left out.
+- 378,042 random files, made by joining, cutting and corrupting the test files: every one that Save doesn't refuse and whose checksums are right comes back byte for byte. After a time was edited, no other time had moved.
+- Not yet seen in a real browser. `test/e2e/t05-recordings.js` is written but has not been run.
 
 ## Still to run, with the sample ride in place
 
