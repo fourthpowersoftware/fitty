@@ -81,8 +81,8 @@ function findField(msg, number) {
   return field;
 }
 
-// Hand-constructed compressed-timestamp message: field 253 consumes 0
-// wire bytes, field 1 consumes the single trailing byte.
+// Hand-constructed compressed-timestamp message whose layout lists field 253:
+// its 4 bytes are in the payload, then field 1 (one byte). 1000 % 32 = 8.
 function makeCompressedFit() {
   const def253 = { number: 253, size: 4, baseType: 0x06, endianness: 'le' };
   const def1 = { number: 1, size: 1, baseType: 0x02, endianness: 'le' };
@@ -90,7 +90,7 @@ function makeCompressedFit() {
   const field253 = {
     def: def253,
     number: 253,
-    rawBytes: new Uint8Array(0),
+    rawBytes: Uint8Array.from([0xe8, 0x03, 0, 0]),
     rawValue: 1000,
     value: 1000,
   };
@@ -105,7 +105,9 @@ function makeCompressedFit() {
     definition,
     fields: [field253, field1],
     compressedTimestamp: true,
-    raw: Uint8Array.from([0x80, 42]),
+    timeOffset: 8,
+    headerTime: 1000,
+    raw: Uint8Array.from([0x88, 0xe8, 0x03, 0, 0, 42]),
     dirty: false,
   };
   return { fitFile: { messages: [msg] }, msg, field253, field1 };
@@ -249,7 +251,7 @@ test('applyFieldEdit splices field 1 on a compressed-timestamp message', () => {
 
   applyFieldEdit(fitFile, 0, field1, Uint8Array.from([99]), 99, 99);
 
-  assert.deepStrictEqual(msg.raw, Uint8Array.from([0x80, 99]));
+  assert.deepStrictEqual(msg.raw, Uint8Array.from([0x88, 0xe8, 0x03, 0, 0, 99]));
   assert.deepStrictEqual(field1.rawBytes, Uint8Array.from([99]));
   assert.strictEqual(field1.rawValue, 99);
   assert.strictEqual(field1.value, 99);

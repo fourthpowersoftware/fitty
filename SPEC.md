@@ -10,7 +10,7 @@ A **zero-dependency** editor for Garmin `.fit` files, built from plain HTML, CSS
 
 1. **Open, inspect, and edit** `.fit` activity files in the browser.
 2. **Lossless round-trip:** any message, field, or developer-data field that is *not* explicitly targeted by an edit must survive a parse→encode cycle **byte-for-byte**. Only the specific fields changed by an edit are rewritten.
-3. **Correct binary handling** of the FIT wire format: 12- and 14-byte headers, header + file CRC-16, per-message endianness, compressed timestamp headers, bit-packed fields, and developer data.
+3. **Correct binary handling** of the FIT wire format: headers of 12 bytes, or 14 and up, joined recordings, header + file CRC-16, per-message endianness, compressed timestamp headers, bit-packed fields, and developer data.
 4. **Rule-based recomputation** of lap/session summary fields from record data, driven by name-prefix rules — no hard-coded per-field mapping.
 
 ---
@@ -24,7 +24,7 @@ A **zero-dependency** editor for Garmin `.fit` files, built from plain HTML, CSS
 | 3 | **Lossless round-trip preservation.** Unknown global messages, unknown fields, and developer-data fields must pass through untouched, byte-for-byte. Only fields explicitly targeted by an edit are rewritten. |
 | 4 | **Reference material** (local only) is the source of truth for binary details. |
 | 5 | **Rule-based aggregation.** Lap/session summaries are recomputed with explicit prefix/type rules (`total_*` = sum, `avg_*` = mean, `max_*`/`min_*` = extrema) — never a hard-coded field-by-field map. |
-| 6 | **Binary correctness.** Support 12- and 14-byte headers; recompute header CRC and file CRC-16; preserve architecture/endianness per definition message; handle local message types 0–15 and compressed timestamp headers. |
+| 6 | **Binary correctness.** Support headers of 12 bytes, or 14 and up; recompute header CRC and file CRC-16; preserve architecture/endianness per definition message; handle local message types 0–15 and compressed timestamp headers. |
 | 7 | The **FIT profile reference** is the authoritative source for binary details.
 
 ---
@@ -50,8 +50,10 @@ Small, single-purpose files. Each module has one job and only imports what it ne
 | `app/js/crc16.js` | CRC-16 (FF01, the FIT variant). Pure functions: `crc16(bytes, offset, length)`, `crc16File(bytes)`. | — |
 | `app/js/buffer.js` | Endianness-aware binary reader/writer over `Uint8Array`: `readU8/U16/U32`, `readI16/I32`, `readFloat32`, `readChar`, `readBits` (bit-packed), and `writeU16/U32`… with an explicit `endian` arg. | — |
 | `app/js/profile.js` | **Minimal** lookup tables (data only, no logic): message-type→name, base-type→name, and a compact field map (number → `{name, unit, scale, offset, baseType}`) for the common activity messages. | — |
-| `app/js/parser.js` | Header parsing + definition/data message state machine. Produces the decoded `FitFile` model and records each message's raw byte range. Handles 12/14 headers, compressed timestamps, architecture, bit-packing, dev fields, unknown types. | buffer, profile, crc16 |
-| `app/js/encoder.js` | Lossless re-encoder: raw-copy untouched messages, re-encode dirty ones, rebuild header (12/14, recompute `dataCrc` if 14) and append file CRC. | buffer, crc16 |
+| `app/js/parser.js` | Header parsing + definition/data message state machine. Produces the decoded `FitFile` model and records each message's raw byte range. Handles all header sizes, joined recordings, compressed timestamps, architecture, bit-packing, dev fields, unknown types. | buffer, profile, crc16 |
+| `app/js/encoder.js` | Lossless re-encoder: for each recording, raw-copy untouched messages, re-encode dirty ones, rebuild the header (recompute `dataCrc`, keep a zero one) and append the CRC; then the stray bytes. | buffer, crc16, recordings |
+| `app/js/recordings.js` | The recordings of a file, one or many, and which of them had a wrong checksum. | crc16 |
+| `app/js/times.js` | The time of a message, listed or from a compressed header, and whether a change would move later ones. | — |
 | `app/js/aggregator.js` | Prefix-rule engine: `recalcSummary(summaryMesg, recordMesgs, options)` computes summary fields from record fields by name-prefix rule (T29: accumulation-aware `total_*` via `options.accumulatedBaselines`). No per-field hardcoding. | profile |
 | `app/js/editor.js` | High-level edit API: `setField`, `deleteField`, `recalcSession`, `recalcLap`. Marks the affected `DataMessage` dirty. | parser, aggregator |
 | `app/js/ui.js` | DOM binding for the web app: load a file into a `FitFile`, render the message table, render a message's field inspector, trigger save (Blob download) via the encoder. Row/inspector **data shaping is kept in pure functions** (separate from DOM writes) so it is unit-testable in Node. | index, buffer, profile |
@@ -73,7 +75,7 @@ The central design idea: **every message keeps both a decoded view *and* its exa
 encode(parse(fileBytes)) === fileBytes     (byte-for-byte, when nothing is edited)
 ```
 
-This must hold for the bundled sample ride file and for any conforming input. Untouched global messages, unknown fields, and developer-data fields are emitted from their stored `raw` slice and are never re-derived.
+This must hold for the bundled sample ride file and for any conforming input, joined recordings and stray bytes after them included. Untouched global messages, unknown fields, and developer-data fields are emitted from their stored `raw` slice and are never re-derived.
 
 ### 5.2 `FitFile`
 
@@ -85,27 +87,34 @@ This must hold for the bundled sample ride file and for any conforming input. Un
   messages: FitMessage[];  // decoded view, in file order (defs + data interleaved)
   fileCrc: number;        // stored file CRC-16 (last 2 bytes)
   warnings: string[];      // non-fatal issues (CRC mismatch, unknown types, …)
+  incomplete: boolean;     // bytes are missing or unreadable ⇒ saving is blocked
+  strayBytes?: { offset: number; bytes: Uint8Array };  // what follows the last recording
+  recordings?: Recording[];  // only when the file holds two or more (§6.8)
 }
 ```
 
-### 5.3 `FitHeader` (12- and 14-byte)
+A `Recording` has the same fields for its own part of the file (`raw` is its own bytes), plus `offset`, where it starts. In a joined file the top-level `header`, `messages` and `fileCrc` are the first recording's, and `warnings` and `incomplete` speak for the whole file. Records of two recordings are never mixed into one list. `recordingsOf(fitFile)` in `app/js/recordings.js` treats both cases alike.
+
+### 5.3 `FitHeader` (12 bytes, or 14 and up)
 
 Layout **per the FIT protocol** file-header definition, confirmed against the sample file:
 
 | offset | size | field | notes |
 |--------|------|-------|-------|
-| 0 | 1 | `headerSize` | 12 or 14 |
+| 0 | 1 | `headerSize` | 12, or 14 and up. 13 can't hold the checksum and is refused |
 | 1 | 1 | `protocolVersion` | e.g. 0x20 |
 | 2 | 2 | `profileVersion` | u16 LE |
 | 4 | 4 | `dataSize` | u32 LE — bytes between header and file CRC |
 | 8 | 4 | `dataType` | the 4 chars `.FIT` |
-| 12 | 2 | `dataCrc` | u16 LE — **present only when `headerSize === 14`** |
+| 12 | 2 | `dataCrc` | u16 LE — **present when `headerSize >= 14`**. Covers bytes 0–11 only. 0x0000 means "not given" and is legal |
+| 14 | … | `extra` | whatever a longer header carries, kept as it is |
 
 ```ts
 // typedef FitHeader
 {
-  size: 12 | 14;
-  dataCrc: number | null;   // the 2-byte header CRC (14-byte headers only)
+  size: number;             // 12, or 14 and up
+  dataCrc: number | null;   // the 2-byte header CRC (not in 12-byte headers)
+  extra?: Uint8Array;       // bytes 14 and up of a longer header
   protocolVersion: number;
   profileVersion: number;
   dataSize: number;
@@ -122,7 +131,7 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 // typedef DefinitionMessage
 {
   raw: Uint8Array;           // exact original bytes of this definition message
-  offset: number;            // byte offset within the data section
+  offset: number;            // byte offset from the start of the file
   localType: number;         // 0..15
   architecture: 0 | 1;       // 0 = little-endian, 1 = big-endian
   reserved: number;
@@ -137,6 +146,8 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
   offset: number;
   localType: number;         // 0..15
   compressedTimestamp: boolean; // header byte bit 7
+  timeOffset?: number;       // only when compressed: the 5 bits, 0..31 (§6.4)
+  headerTime?: number | null; // only when compressed: the full time they stand for
   definition: DefinitionMessage; // back-reference (the active def for this localType)
   fields: FieldData[];       // decoded values, in wire order
   dirty: boolean;            // false ⇒ encoder must emit `raw` unchanged
@@ -168,15 +179,16 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 
 - The **`raw` slice** on every message is the exact source bytes. The encoder's default path for a `!dirty` message is `out.append(msg.raw)` — no re-derivation, so unknown/odd fields cannot drift.
 - A **`dirty`** `DataMessage` (set by the editor) is the only case where bytes are rebuilt, and it is rebuilt from its fully decoded `FieldData[]` so that *non-edited* fields within that one message also reproduce identically.
-- Header `dataSize`, the 14-byte `dataCrc`, and the trailing file `fileCrc` are all recomputed on encode, so an edited file is still a valid FIT file.
+- Header `dataSize`, the header's `dataCrc`, and the trailing `fileCrc` are all recomputed on encode, for each recording, so an edited file is still a valid FIT file. A stored `dataCrc` of 0x0000 stays 0x0000.
 
 ---
 
 ## 6. Binary Format Notes (what the parser/encoder must handle)
 
 ### 6.1 Header
-- Detect `headerSize` ∈ {12, 14}. 14 ⇒ read the 2-byte `dataCrc`.
-- `dataSize` must equal `fileLength − headerSize − 2` (file CRC). Mismatch ⇒ warning, still attempt parse.
+- Read `headerSize` first: 12, or 14 and up. From 14 on, read the 2-byte `dataCrc`; keep bytes 14 and up as they are.
+- The recording ends at `headerSize + dataSize + 2` (its checksum). A file that is shorter ⇒ warning, still attempt parse. What follows is §6.8.
+- No message may reach past the data section.
 
 ### 6.2 Message header bytes (data messages)
 - **Plain data header** (bit 7 clear, bit 6 clear):
@@ -196,13 +208,16 @@ Layout **per the FIT protocol** file-header definition, confirmed against the sa
 - `scale`/`offset` come from profile lookup, and are `null` when unknown.
 
 ### 6.4 Compressed timestamp headers
-HEADER-ONLY Garmin model:
-- The 5-bit time offset lives in header bits 0–4; the local type is in bits 6–5.
-- Field 253 consumes **0 payload bytes**.
-- Resolve against the previous timestamp: `prevLow = prev % 32`, `base = prev - prevLow`, `value = offset >= prevLow? base + offset : base + 32 + offset`.
-- No finite prior timestamp → value `null` plus a warning.
-- A compressed header with no 253 field in its definition → payload decodes normally, plus a warning.
-- The encoder rebuilds the header as `0x80 | ((localType & 3) << 5) | (rawValue & 0x1f)` and emits 0 bytes for field 253.
+This replaces the model of Milestone 1, which gave field 253 no payload bytes and a message without field 253 no time. Garmin's own example has a layout without field 253, and outside readers take the bytes of a listed one from the payload.
+
+- The low 5 bits of the message's time live in header bits 0–4; the local type is in bits 6–5. That time is **not a field** of the message. The parser leaves it on the message as `timeOffset` (0..31) and `headerTime` (seconds, or `null`).
+- The payload holds exactly the fields the definition lists, field 253 included when it is one of them.
+- Resolve against the time of the last message that had one, full or compressed, in the same recording: `prevLow = prev % 32`, `base = prev - prevLow`, `time = offset >= prevLow ? base + offset : base + 32 + offset`.
+- No earlier time → `headerTime` is `null`, plus one warning per recording.
+- A message that also lists a time has the listed one. When the header disagrees, one warning per recording.
+- Everything that needs a time (table, chart, recalculation, merge) asks `messageTime(msg)` in `app/js/times.js`. The inspector shows a header time first, read-only, with the reason.
+- **Edits.** The 5 bits are part of the time itself, so rewriting a later header can't make up for an earlier change. An edit or a lap merge after which a later header would resolve to another time is refused, and changes nothing. Field 253 of a message with a compressed header can't be edited, because the header repeats part of it.
+- The encoder rebuilds the header as `0x80 | (localType << 5) | timeOffset`.
 
 ### 6.5 Bit-packed fields
 A `FieldDef` with `offset < 8` (and `size == 1`) is bit-packed: `offset` is a **bit offset** within a shared byte. `buffer.readBits(byte, bitOffset, numBits, endian)` extracts it.
@@ -212,8 +227,13 @@ Read `messageType`, multi-byte integers, and floats with the endianness from the
 
 ### 6.7 CRC-16 (FF01)
 - 16-entry nibble table (values determined by the polynomial; implemented in `app/js/crc16.js`), initial value 0x0000.
-- **Header `dataCrc`** (14-byte headers only) = CRC over bytes 0..11.
-- **File CRC** = CRC over `header + data` (i.e. everything except the final 2 bytes), stored little-endian at the end of the file.
+- **Header `dataCrc`** (not in 12-byte headers) = CRC over bytes 0..11 only, however long the header.
+- **File CRC** = CRC over `header + data` (i.e. everything except the final 2 bytes), stored little-endian at the end of the recording.
+
+### 6.8 Joined recordings and stray bytes
+- A file may hold several recordings end to end. Each has its own header, messages and checksum. Local message types, developer field descriptions and the time chain start again in each.
+- After a recording ends, the rest is another recording when a legal header size and `.FIT` at offset 8 follow. Otherwise it is kept as stray bytes, reported with its offset, and written back unchanged.
+- A later recording that is cut short makes the file incomplete, and saving is blocked with its number. An empty recording that is whole does not.
 
 ---
 
@@ -248,8 +268,8 @@ This satisfies Constraint 5: the same code handles `total_distance`, `avg_hr`, `
 
 Which records belong to a summary is **bounded** (an unbounded scope over-included multi-session files and left lap baselines undefined):
 
-- **Timestamp mode** (the target summary carries a finite field-253 timestamp): the boundary is the nearest preceding summary's timestamp. Session recalc: the nearest preceding session (else −∞). Lap recalc: the nearest preceding lap — unless a session (18) message lies between that lap and the target in message order, in which case the session is the activity boundary. The scope is the type-20 records with `boundary < ts ≤ target.ts`; records without a finite timestamp are excluded (unplaceable). The **baseline** for accumulated fields is the last finite value AT/BEFORE the boundary, and is always 0 when the scope starts at activity start (a preceding session means a new activity — the odometer resets).
-- **Fallback mode** (the target carries no finite field-253 timestamp — synthetic fixtures): the message-order equivalent. The boundary is the first same-kind summary encountered walking backward from the target (lap recalc: a preceding lap — unless a session is encountered before any lap, in which case it is an activity boundary); the scope is the type-20 records between the boundary and the target.
+- **Timestamp mode** (the target summary has a time, §6.4): the boundary is the nearest preceding summary's timestamp. Session recalc: the nearest preceding session (else −∞). Lap recalc: the nearest preceding lap — unless a session (18) message lies between that lap and the target in message order, in which case the session is the activity boundary. The scope is the type-20 records with `boundary < ts ≤ target.ts`; records without a finite timestamp are excluded (unplaceable). The **baseline** for accumulated fields is the last finite value AT/BEFORE the boundary, and is always 0 when the scope starts at activity start (a preceding session means a new activity — the odometer resets).
+- **Fallback mode** (the target has no time — synthetic fixtures): the message-order equivalent. The boundary is the first same-kind summary encountered walking backward from the target (lap recalc: a preceding lap — unless a session is encountered before any lap, in which case it is an activity boundary); the scope is the type-20 records between the boundary and the target.
 
 The editor computes scope + baselines in `selectRecordsInScope` and passes them to the aggregator as `options.accumulatedBaselines` (default `{}` — backward compatible). An empty scope recalculates nothing at the editor level; the UI (`tryRecalc`) surfaces that as a friendly error instead of a silent no-op.
 
@@ -263,13 +283,17 @@ The parser is **permissive**: it must never throw on a conforming-but-odd file; 
 - **Unknown / unsupported base type or `size == 0` variable field**: decode as raw bytes, keep `raw`, flag a warning.
 - **Developer data fields**: parse `vendor`/`index`, keep `raw`, never re-derive.
 - **12-byte header file**: no `dataCrc`; encode must not emit one.
-- **Header CRC mismatch** (14-byte): warn, still parse; recompute on encode.
-- **File CRC mismatch**: warn; recompute on encode.
+- **Longer header** (above 14 bytes): keep the extra bytes.
+- **Header CRC of 0x0000**: legal, not checked, written back as 0x0000.
+- **Header CRC mismatch**: warn, still parse; recompute on encode.
+- **File CRC mismatch**: warn; recompute on encode. `encode()` corrects a wrong header or file CRC without asking. The page asks first, naming the recording, because a corrected checksum hides that the file was damaged; declining saves nothing.
 - **Truncated / trailing partial message**: stop at `dataSize`, warn.
+- **Joined recordings, stray bytes**: handled per §6.8.
 - **Compressed timestamp**: handled per §6.4.
-- **Multiple `time-from-epoch` messages**: use the earliest as the reference.
 
-Every edge case above must round-trip byte-for-byte when unedited, per §5.1.
+Every edge case above must round-trip byte-for-byte when unedited, per §5.1, except a wrong CRC and an incomplete file, which can't be saved.
+
+The page always shows one status line for an open file (recordings, messages, bytes, warnings) and lets the warnings be read in full, with an offset where there is one. With more than one recording there is a picker, and edits survive switching.
 
 ---
 

@@ -16,6 +16,7 @@ import {
   writeWireValue, readBack, isInvalidSentinel, checkIntWireValue,
   check64WireValue, locateField, applyFieldEdit,
 } from './wire.js';
+import { firstMovedTime, timeBefore } from '../times.js';
 
 /**
  * FP tolerance for the scale/offset inversion: the product (value + offset) ×
@@ -64,6 +65,27 @@ function assertNotMultiElement(op, fieldNumber, msgIndex, def, size) {
 }
 
 /**
+ * Refuse a change of a message's time that would move later ones. Records with a
+ * compressed header take their time from the message before them (times.js).
+ * @param {string} op for the error text.
+ * @param {object} fitFile
+ * @param {number} msgIndex
+ * @param {number} fieldNumber the field about to change.
+ * @param {number|null} time its new value; null when it is being cleared.
+ */
+function assertLaterTimesStay(op, fitFile, msgIndex, fieldNumber, time) {
+  const { messages } = fitFile;
+  if (fieldNumber !== TIMESTAMP_FIELD_NUMBER) return;
+  const previous = typeof time === 'number' ? time : timeBefore(messages, msgIndex);
+  const moved = firstMovedTime(messages, msgIndex + 1, previous);
+  if (moved >= 0) {
+    throw new RangeError(
+      `${op}: changing this time would move later records, which count on from it (the first is message ${moved}); nothing was changed`
+    );
+  }
+}
+
+/**
  * Set one field's value in a data message and mark exactly that message
  * dirty.
  *
@@ -91,7 +113,8 @@ function assertNotMultiElement(op, fieldNumber, msgIndex, def, size) {
  * @throws {RangeError} on out-of-range msgIndex/fieldNumber, an absent
  *   field, a non-editable target (dev-block field, compressed-timestamp
  *   field 253, size-0 field, unknown base type), a non-integer wire
- *   value, an out-of-range wire value, a 64-bit value beyond safe
+ *   value, a time that later records count on from (SPEC §6.4), an
+ *   out-of-range wire value, a 64-bit value beyond safe
  *   integers, a non-finite number, or an over-long / non-7-bit string.
  */
 export function setField(fitFile, msgIndex, fieldNumber, value) {
@@ -103,7 +126,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
   }
   if (msg.compressedTimestamp === true && def.number === TIMESTAMP_FIELD_NUMBER) {
     throw new RangeError(
-      `setField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 5-bit header offset, not a full value (T13 limitation)`
+      `setField: message ${msgIndex} repeats the low 5 bits of its time in its header, so field 253 can't be changed by itself`
     );
   }
   assertNotMultiElement('setField', fieldNumber, msgIndex, def, size);
@@ -155,6 +178,7 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
   const invalid = isInvalidSentinel(bt, newRawValue, newRaw, endianness);
   const decoded = invalid? null : bt === BT_STRING? newRawValue : (bt === BT_SINT64 || bt === BT_UINT64 || bt === BT_UINT64Z)? newRawValue : newRawValue / scale - offset;
 
+  assertLaterTimesStay('setField', fitFile, msgIndex, fieldNumber, decoded);
   applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, decoded);
   return msg;
 }
@@ -178,7 +202,8 @@ export function setField(fitFile, msgIndex, fieldNumber, value) {
  * @throws {TypeError} on a missing/malformed fitFile or a non-data message.
  * @throws {RangeError} on out-of-range msgIndex/fieldNumber, an absent
  *   field, a non-editable target (dev-block field, compressed-timestamp
- *   field 253, size-0 field, byte/unknown base type).
+ *   field 253, size-0 field, byte/unknown base type), or a time that later
+ *   records count on from (SPEC §6.4).
  */
 export function deleteField(fitFile, msgIndex, fieldNumber) {
   const { msg, field } = locateField(fitFile, msgIndex, fieldNumber);
@@ -189,7 +214,7 @@ export function deleteField(fitFile, msgIndex, fieldNumber) {
   }
   if (msg.compressedTimestamp === true && def.number === TIMESTAMP_FIELD_NUMBER) {
     throw new RangeError(
-      `deleteField: message ${msgIndex} uses compressed timestamps; its timestamp field (253) stores a 5-bit header offset, not a full value (T13 limitation)`
+      `deleteField: message ${msgIndex} repeats the low 5 bits of its time in its header, so field 253 can't be changed by itself`
     );
   }
   assertNotMultiElement('deleteField', fieldNumber, msgIndex, def, size);
@@ -252,6 +277,7 @@ export function deleteField(fitFile, msgIndex, fieldNumber) {
   const newRawValue = readBack(bt, newRaw, endianness);
   const decoded = isInvalidSentinel(bt, newRawValue, newRaw, endianness) ? null : newRawValue;
 
+  assertLaterTimesStay('deleteField', fitFile, msgIndex, fieldNumber, decoded);
   applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, decoded);
   return msg;
 }

@@ -36,7 +36,8 @@ export const BT_UINT64 = 0x0f;
 export const BT_UINT64Z = 0x10;
 
 /** Global field number of the FIT `timestamp` field. */
-export const TIMESTAMP_FIELD_NUMBER = 253;
+import { TIMESTAMP_FIELD_NUMBER } from '../times.js';
+export { TIMESTAMP_FIELD_NUMBER };
 
 /** 64-bit wire values are capped at the double-precision safe range. */
 const MAX_ABS_64 = Number.MAX_SAFE_INTEGER; // 2^53 − 1
@@ -93,9 +94,8 @@ export function findRegularField(msg, fieldNumber) {
  * Compute the in-message byte offset of every field of `msg`, mirroring
  * parseDataMessage's walk exactly:
  *   pos starts at 1 (after the 1-byte message header);
- *   each regular field consumes its definition `size` bytes, except the 253
- *   field of a compressed-timestamp message, which consumes 0 bytes;
- *   the 5-bit time offset lives in header bits 0-4, not in the payload;
+ *   each regular field consumes its definition `size` bytes, under a
+ *   compressed header too (its 5 time bits are in the header byte);
  *   the trailing developer block comes after, each dev field consuming its
  *   `size` bytes.
  * @param {object} msg a data message.
@@ -106,19 +106,11 @@ export function findRegularField(msg, fieldNumber) {
  */
 export function computeFieldOffsets(msg) {
   const def = msg.definition;
-  const tsDef = def.fields.find((f) => f.number === TIMESTAMP_FIELD_NUMBER) || null;
-  const compressed = msg.compressedTimestamp === true && tsDef !== null;
   const offsets = [];
   let pos = 1;
   for (const fdef of def.fields) {
     offsets.push(pos);
-    let size;
-    if (compressed && fdef.number === TIMESTAMP_FIELD_NUMBER) {
-      size = 0;
-    } else {
-      size = Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
-    }
-    pos += size;
+    pos += Number.isInteger(fdef.size) && fdef.size >= 0 ? fdef.size : 0;
   }
   if (Array.isArray(def.developerFields)) {
     for (const ddef of def.developerFields) {
@@ -354,6 +346,9 @@ export function isInvalidSentinel(baseType, rawValue, rawBytes, endian) {
 export function applyFieldEdit(fitFile, msgIndex, field, newRaw, newRawValue, decodedValue) {
   const msg = fitFile.messages[msgIndex];
   const size = Number.isInteger(field.def.size) && field.def.size >= 0 ? field.def.size : 0;
+  if (msg.compressedTimestamp === true && !field.isDeveloper && field.def.number === TIMESTAMP_FIELD_NUMBER) {
+    throw new RangeError(`editor: message ${msgIndex} repeats part of its time in its header, so field 253 can't be written alone`);
+  }
   if (newRaw.length !== size) {
     throw new RangeError(`editor: internal: new raw length ${newRaw.length} != field size ${size}`);
   }

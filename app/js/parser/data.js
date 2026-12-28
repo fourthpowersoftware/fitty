@@ -11,11 +11,11 @@
  * Imports the shared framing bits from `definition.js` (DEF_HEADER_BIT,
  * LOCAL_TYPE_MASK) and the scalar decoder from `values.js`
  * (decodeFieldValue) — single-owner rule, REFACTOR.md §3 D1.
- * `TIMESTAMP_FIELD_NUMBER` is exported for `assemble.js`'s chain-base walk.
  */
 
 import { DEF_HEADER_BIT, LOCAL_TYPE_MASK } from './definition.js';
 import { decodeFieldValue } from './values.js';
+import { TIMESTAMP_FIELD_NUMBER, resolveTimeOffset } from '../times.js';
 
 // ===========================================================================
 // Data message (SPEC §6.2, §6.4, §6.5, §8; FIT protocol data-message format —
@@ -31,13 +31,6 @@ const COMPRESSED_TS_BIT = 0x80;
 const ARCH_SHIFT = 5;
 /** Mask for the two-bit architecture field. */
 const ARCH_MASK = 0x03;
-/**
- * The FIT `timestamp` field number. Present (usually first) in most activity
- * messages; a compressed-timestamp data message stores a relative seconds
- * offset here instead of the full field.
- */
-export const TIMESTAMP_FIELD_NUMBER = 253;
-
 /**
  * True when the byte is a data-message header (bit 6 clear). Covers BOTH
  * plain data (bit 7 clear) and compressed-timestamp data (bit 7 set) — both
@@ -131,10 +124,10 @@ export function readCompressedTimestamp(bytes, offset, tsFieldSize, warnings) {
  * The caller must supply the matching `definition` (from T06
  * `parseDefinitionMessage`) for this message's localType. Fields are decoded in
  * wire order using the definition's field list. A compressed-timestamp message
- * carries a 5-bit relative seconds offset in header bits 0–4; its `timestamp`
- * (253) field consumes 0 payload bytes and is resolved to an absolute epoch
- * time against `ctx.timeFromEpoch` — the BASE timestamp for this message
- * (see below).
+ * carries the low 5 bits of its time in header bits 0–4, resolved here against
+ * `ctx.timeFromEpoch` — the BASE timestamp for this message (see below). That
+ * time is no field of the message: the payload holds exactly the fields its
+ * definition lists, field 253 included when it is one of them (SPEC §6.4).
  *
  * Trailing developer-field data (when the definition carries a developer block)
  * is consumed so the caller's position stays aligned; it is kept as raw bytes
@@ -143,16 +136,19 @@ export function readCompressedTimestamp(bytes, offset, tsFieldSize, warnings) {
  * @param {Uint8Array} bytes the buffer (whole file or a slice) containing the message.
  * @param {number} offset index of the message's header byte.
  * @param {object} definition a parsed DefinitionMessage (T06) with `fields[]`.
- * @param {object} [ctx] { timeFromEpoch?: number|null, warnings?: string[] }.
+ * @param {object} [ctx] { timeFromEpoch?: number|null, warnings?: string[], seen?: object }.
  *   timeFromEpoch = the BASE timestamp (epoch seconds) this message's
  *   compressed offset resolves against. parse() threads the previous
- *   message's resolvable timestamp as the base (T23 chain semantics; seeded
- *   by a time-from-epoch field 0), so the name is historical — this function
+ *   message's resolvable timestamp as the base (T23 chain semantics), so the
+ *   name is historical — this function
  *   only ever sees "the base for THIS message". null = no base known yet →
  *   the resolved value is null (+ warning). warnings = a list to collect
- *   permissive-decode warnings into.
+ *   permissive-decode warnings into. seen = notes shared by the calls for one
+ *   recording, so a problem with its header times is reported once, not per
+ *   message.
  * @returns {object} the SPEC §5.4 DataMessage:
- *   { raw, offset, localType, compressedTimestamp, definition, fields, dirty }.
+ *   { raw, offset, localType, compressedTimestamp, definition, fields, dirty },
+ *   plus `timeOffset` and `headerTime` (see times.js) under a compressed header.
  *   `fields` is the array of FieldData {index, def, rawBytes, rawValue, value}
  *   in wire order (developer fields appended last, marked isDeveloper: true).
  *   `dirty` is always false (the parser never mutates a parsed message).
@@ -177,12 +173,6 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
   const localType = header.localType;
   const compressed = header.compressedTimestamp;
 
-  const timestampField = definition.fields.find((f) => f.number === TIMESTAMP_FIELD_NUMBER) || null;
-  const effectiveCompressed = compressed && timestampField !== null;
-  if (compressed && timestampField === null) {
-    warnings.push(`parseDataMessage: compressed-timestamp header (localType ${localType}) but the definition has no timestamp (253) field; decoding payload as normal`);
-  }
-
   let pos = offset + 1; // skip the 1-byte header
   const fields = [];
 
@@ -192,39 +182,25 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
     let rawValue;
     let value;
 
-    if (effectiveCompressed && def.number === TIMESTAMP_FIELD_NUMBER) {
+    const size = Number.isInteger(def.size) && def.size >= 0 ? def.size : 0;
+    if (size === 0) {
       rawBytes = new Uint8Array(0);
-      rawValue = header.timeOffset;
-      if (Number.isFinite(timeFromEpoch)) {
-        const prev = timeFromEpoch;
-        const prevLow = prev % 32;
-        const base = prev - prevLow;
-        value = rawValue >= prevLow? base + rawValue : base + 32 + rawValue;
-      } else {
-        value = null;
-        warnings.push(`parseDataMessage: compressed timestamp (localType ${localType}) but no prior time-from-epoch known; value null`);
-      }
+      rawValue = null;
+      value = null;
+      warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) has size 0 (variable-length); stored as empty raw bytes (offset ${offset})`);
     } else {
-      const size = Number.isInteger(def.size) && def.size >= 0 ? def.size : 0;
-      if (size === 0) {
-        rawBytes = new Uint8Array(0);
-        rawValue = null;
-        value = null;
-        warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) has size 0 (variable-length); stored as empty raw bytes`);
-      } else {
-        if (pos + size > bytes.length) {
-          throw new RangeError(`parseDataMessage: field ${def.number} at offset ${pos} needs ${size} bytes but buffer ends at ${bytes.length}`);
-        }
-        rawBytes = bytes.slice(pos, pos + size);
-        const decoded = decodeFieldValue(definition.messageType, def, rawBytes);
-        rawValue = decoded.rawValue;
-        value = decoded.value;
-        if (size > 0 && decoded.rawValue === null && decoded.value === null) {
-          warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${def.baseType.toString(16)} width; stored as null, raw bytes preserved`);
-        }
+      if (pos + size > bytes.length) {
+        throw new RangeError(`parseDataMessage: field ${def.number} at offset ${pos} needs ${size} bytes but buffer ends at ${bytes.length}`);
       }
-      pos += size;
+      rawBytes = bytes.slice(pos, pos + size);
+      const decoded = decodeFieldValue(definition.messageType, def, rawBytes);
+      rawValue = decoded.rawValue;
+      value = decoded.value;
+      if (size > 0 && decoded.rawValue === null && decoded.value === null) {
+        warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${def.baseType.toString(16)} width; stored as null, raw bytes preserved (offset ${offset})`);
+      }
     }
+    pos += size;
 
     fields.push({ index: i, def, rawBytes, rawValue, value });
   }
@@ -251,7 +227,7 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
           endianness: definition.endianness,
         }, devRaw);
         if (size > 0 && decoded.rawValue === null && decoded.value === null) {
-          warnings.push(`parseDataMessage: developer field ${devDef.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${description.baseType.toString(16)} width; stored as null, raw bytes preserved`);
+          warnings.push(`parseDataMessage: developer field ${devDef.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${description.baseType.toString(16)} width; stored as null, raw bytes preserved (offset ${offset})`);
         }
         fields.push({
           index: fields.length,
@@ -281,8 +257,7 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
   }
 
   const raw = bytes.slice(offset, pos);
-
-  return {
+  const msg = {
     raw,
     offset,
     localType,
@@ -291,6 +266,30 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
     fields,
     dirty: false,
   };
+  if (compressed) {
+    msg.timeOffset = header.timeOffset;
+    msg.headerTime = resolveTimeOffset(timeFromEpoch, header.timeOffset);
+    warnAboutHeaderTime(msg, warnings, context.seen || {});
+  }
+  return msg;
+}
+
+/** Report a header time that can't be worked out, or that the message contradicts. */
+function warnAboutHeaderTime(msg, warnings, seen) {
+  const field = msg.fields.find((f) => !f.isDeveloper && f.def.number === TIMESTAMP_FIELD_NUMBER);
+  const listed = field && Number.isFinite(field.value) ? field.value : null;
+  if (listed === null) {
+    if (msg.headerTime === null && !seen.noTime) {
+      seen.noTime = true;
+      warnings.push(`parseDataMessage: compressed timestamp at offset ${msg.offset} (localType ${msg.localType}) but no prior time is known; such messages have no time`);
+    }
+    return;
+  }
+  const agrees = msg.headerTime === null ? listed % 32 === msg.timeOffset : listed === msg.headerTime;
+  if (!agrees && !seen.disagree) {
+    seen.disagree = true;
+    warnings.push(`parseDataMessage: the message at offset ${msg.offset} (localType ${msg.localType}) lists the time ${listed}, but its header says ${msg.headerTime ?? `one ending in ${msg.timeOffset}`}; the listed time is used`);
+  }
 }
 
 /**

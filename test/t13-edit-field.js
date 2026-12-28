@@ -139,8 +139,8 @@ function assertOnlyRangedDiffs(a, b, ranges, label) {
  *        8 float32, 9 float64, 10 uint64, 11 sint64, 12 string(5).
  *   lt 1 → 0x0300: BIG-ENDIAN definition; fields 5 u16, 6 u32, 7 u8 size 0
  *        (variable-length, non-writable).
- *   lt 2 → 0x0400: compressed-timestamp message (header 0x82): field 253
- *        (u8, size 1 → 1-byte relative offset) + field 20 (u16).
+ *   lt 2 → 0x0400: compressed-timestamp message (header 0xc5) whose layout
+ *        lists field 253 too: 253 (u32) + field 20 (u16), both in the payload.
  *   lt 3 → 0x0500: field 5 (u8) + developer block (dev field number 7,
  *        size 2, index 1) — 7 exists ONLY in the dev block.
  */
@@ -181,7 +181,7 @@ function buildFileSyntheticAll() {
     0x00, // architecture LE
     0x00, 0x04, // messageType 0x0400 LE — unknown
     0x02, // numFields = 2
-    0xfd, 0x04, 0x06, // field 0: num 253 (0xfd), size 4, base 0x06 (uint32, header-only compressed ts)
+    0xfd, 0x04, 0x06, // field 0: num 253 (0xfd), size 4, base 0x06 (uint32)
     0x14, 0x02, 0x04, // field 1: num 20 (0x14), size 2, base 0x04 (uint16)
   ]);
   const def3 = Uint8Array.from([
@@ -219,7 +219,8 @@ function buildFileSyntheticAll() {
   ]);
   const data2 = Uint8Array.from([
     0xc5, // header: compressed timestamp, localType 2, timeOffset 5
-    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513 (253 contributes no wire bytes)
+    0x05, 0x04, 0x00, 0x00, // field 253 (u32) = 1029; its low 5 bits are the header's 5
+    0x01, 0x02, // field 20 (u16) = 0x0201 LE = 513
   ]);
   const data3 = Uint8Array.from([
     0x03, // header: data, localType 3
@@ -575,16 +576,17 @@ function pass(name) {
   const msg = fit.messages[IDX_DATA2];
   assert.equal(msg.compressedTimestamp, true,'synthetic: msg 6 uses compressed timestamps');
   assert.equal(msg.raw[0], 0xc5,'synthetic: header 0xc5 = localType 2, timeOffset 5');
-  assert.equal(fieldByNum(msg, 253).rawValue, 5,'synthetic: field 253 rawValue = header timeOffset 5');
-  assert.deepEqual(Array.from(fieldByNum(msg, 253).rawBytes), [],'synthetic: field 253 has no wire bytes');
+  assert.equal(msg.timeOffset, 5,'synthetic: header timeOffset 5');
+  assert.equal(fieldByNum(msg, 253).value, 1029,'synthetic: field 253 is read from the payload');
+  assert.deepEqual(Array.from(fieldByNum(msg, 253).rawBytes), [0x05, 0x04, 0x00, 0x00],'synthetic: field 253 has its 4 wire bytes');
   assert.equal(fieldByNum(msg, 20).value, 513,'synthetic: field 20 ground truth 513');
 
-  // The non-timestamp field IS editable (now at msg.raw[1..2]).
+  // The non-timestamp field IS editable (at msg.raw[5..6]).
   setField(fit, IDX_DATA2, 20, 772);
   const f20 = fieldByNum(msg, 20);
   assert.equal(f20.value, 772,'synthetic: field 20 now 772');
   assert.deepEqual(Array.from(f20.rawBytes), [0x04, 0x03],'synthetic: field 20 → LE 04 03 (0x0304 = 772)');
-  assert.deepEqual(Array.from(msg.raw.subarray(1, 3)), [0x04, 0x03],'synthetic: field 20 written at msg.raw[1..2]');
+  assert.deepEqual(Array.from(msg.raw.subarray(1)), [0x05, 0x04, 0x00, 0x00, 0x04, 0x03],'synthetic: field 20 written at msg.raw[5..6]');
   // The compressed header byte (0xc5) is untouched.
   assert.equal(msg.raw[0], 0xc5,'synthetic: compressed header byte untouched');
   assert.equal(msg.dirty, true,'synthetic: message dirty');

@@ -10,6 +10,7 @@
  */
 
 import { encode } from '../encoder.js';
+import { recordingsOf } from '../recordings.js';
 
 
 // --- T12: save (encode + Blob download) -------------------------------------
@@ -37,10 +38,16 @@ export function saveBlockReason(fitFile) {
   if (!Array.isArray(fitFile.messages)) {
     return 'Cannot save: the loaded file has no messages.';
   }
+  const recordings = recordingsOf(fitFile);
   if (fitFile.incomplete === true) {
+    if (recordings.length > 1) {
+      const which = recordings.flatMap((r, i) => (r.incomplete? [i + 1] : []));
+      const names = `recording${which.length > 1? 's' : ''} ${which.join(', ')} of ${recordings.length}`;
+      return `Cannot save: ${names} ${which.length > 1? 'are' : 'is'} incomplete.`;
+    }
     return 'Cannot save: the loaded file is incomplete.';
   }
-  if (fitFile.messages.length === 0) {
+  if (recordings.every((r) => r.messages.length === 0)) {
     return 'Cannot save: the loaded file contains no messages.';
   }
   return null;

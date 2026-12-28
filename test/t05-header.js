@@ -111,7 +111,7 @@ const badHeaderSize = buildFit({ headerSize: 12, data: new Uint8Array(10) });
 badHeaderSize[0] = 13;
 ok(isFit(badHeaderSize) === false, "headerSize 13 → false");
 badHeaderSize[0] = 15;
-ok(isFit(badHeaderSize) === false, "headerSize 15 → false");
+ok(isFit(badHeaderSize) === true, "headerSize 15 → true (the protocol lets the header grow)");
 badHeaderSize[0] = 0;
 ok(isFit(badHeaderSize) === false, "headerSize 0 → false");
 

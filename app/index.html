@@ -21,9 +21,22 @@
 
   <main class="app-main">
     <section id="message-table-container" aria-label="Message table">
-      <p id="file-info" class="file-info" hidden></p>
+      <p id="file-info" class="file-info" role="status" hidden></p>
+      <details id="file-warnings" class="file-warnings" hidden>
+        <summary id="file-warnings-count"></summary>
+        <pre id="file-warnings-text"></pre>
+      </details>
+      <label id="recording-pick" class="type-toggle" hidden>
+        <span>Recording</span>
+        <select id="recording-select"></select>
+      </label>
       <p id="load-error" class="load-error" role="alert" hidden></p>
       <p id="save-error" class="load-error" role="alert" hidden></p>
+      <div id="checksum-ask" class="checksum-ask" hidden>
+        <p id="checksum-ask-text" role="alert"></p>
+        <button id="checksum-fix" type="button">Save with a corrected checksum</button>
+        <button id="checksum-cancel" type="button">Don’t save</button>
+      </div>
       <label class="type-toggle">
         <input type="checkbox" id="show-types-toggle">
         <span>Show type IDs</span>

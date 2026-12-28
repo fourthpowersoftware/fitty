@@ -15,11 +15,12 @@
  * Browser resolution: test/e2e/browser.mjs prefers Playwright's bundled
  * Chromium, then falls back to a system Chromium (see that file).
  *
- * Fresh-clone gating: every e2e test drives the app with the sample .fit
- * fixture (local-only; `*.fit` is gitignored) and the suite needs the
- * Playwright stack (devDependency). When either is absent the whole suite
+ * Fresh-clone gating: most e2e tests drive the app with the sample .fit
+ * fixture (local-only; `*.fit` is gitignored) and are skipped without it; a
+ * module that builds its own files says `needsSample: false`. The suite needs
+ * the Playwright stack (devDependency). When that is absent the whole suite
  * SKIPS cleanly with a reason (exit 0) instead of crashing — so a fresh
- * clone stays green. Where both exist, behavior is unchanged.
+ * clone stays green. Where both exist, everything runs.
  */
 
 import { readdir } from 'node:fs/promises';
@@ -51,16 +52,14 @@ try {
   browserLoadError = err;
 }
 
+const haveSample = existsSync(join(projectRoot, 'sample-ride.fit'));
 const skipReasons = [];
-if (!existsSync(join(projectRoot, 'sample-ride.fit'))) {
-  skipReasons.push('sample .fit fixture (local-only; *.fit is gitignored)');
-}
 if (browserLoadError) {
   skipReasons.push(`Playwright stack (${browserLoadError.code || browserLoadError.message})`);
 }
 if (skipReasons.length > 0) {
   console.log(`e2e: SKIPPED — 0/${files.length} tests run; missing: ${skipReasons.join('; ')}`);
-  console.log('e2e: provide the local-only sample fixture, run `npm install`,');
+  console.log('e2e: run `npm install`');
   console.log('     and ensure a launchable Chromium to enable the e2e suite.');
   process.exit(0);
 }
@@ -76,11 +75,17 @@ console.log(''); // (browser.mjs already reported which candidate launched)
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 const failures = [];
 
 for (const file of files) {
   const mod = await import(pathToFileURL(join(HERE, file)).href);
-  const { name, run } = mod.default;
+  const { name, run, needsSample = true } = mod.default;
+  if (needsSample && !haveSample) {
+    console.log(`SKIP  ${file}  needs the sample .fit fixture (local-only)`);
+    skipped++;
+    continue;
+  }
   const t0 = Date.now();
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -100,7 +105,7 @@ for (const file of files) {
 
 await browser.close();
 
-console.log(`\ne2e: ${passed} passed, ${failed} failed`);
+console.log(`\ne2e: ${passed} passed, ${failed} failed${skipped > 0 ? `, ${skipped} skipped` : ''}`);
 if (failed > 0) {
   console.error(`failed files: ${failures.join(', ')}`);
   process.exit(1);

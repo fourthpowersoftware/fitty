@@ -19,8 +19,9 @@
  */
 
 import {
-  TIMESTAMP_FIELD_NUMBER, isDataMessage, findRegularField, applyFieldEdit,
+  isDataMessage, findRegularField, applyFieldEdit,
 } from './wire.js';
+import { messageTime } from '../times.js';
 import { recalcSummary } from '../aggregator.js';
 
 /** Global message types used by the summary recalculation (SPEC §7). */
@@ -103,21 +104,6 @@ export function restoreChangedFields(msg, snapshot) {
 }
 
 /**
- * Finite field-253 timestamp of a message (the parser resolves compressed
- * timestamps, so `field.value` is the effective epoch seconds), or null when
- * the message carries no usable timestamp — an unplaceable message on the time
- * axis (SPEC §7 "Record scope", T29).
- * @param {object} msg a parsed message.
- * @returns {number|null}
- */
-function timestampOf(msg) {
-  if (!msg || !Array.isArray(msg.fields)) return null;
-  const f = findRegularField(msg, TIMESTAMP_FIELD_NUMBER);
-  if (!f) return null;
-  return typeof f.value === 'number' && Number.isFinite(f.value) ? f.value : null;
-}
-
-/**
  * T29 — accumulation baselines at a scope boundary (SPEC §7 "Record scope"):
  * for each ACCUMULATED_RECORD_FIELDS member, the LAST finite value in file
  * order among the record wrappers matching `include` (scaled units). A field
@@ -193,7 +179,7 @@ function accumulatedBaselinesAt(records, include) {
  */
 function selectRecordsInScope(fitFile, scopeIndex) {
   const target = fitFile.messages[scopeIndex];
-  const targetTs = timestampOf(target);
+  const targetTs = messageTime(target);
   const kind =
     target && target.definition && typeof target.definition.messageType === 'number'
       ? target.definition.messageType
@@ -214,15 +200,15 @@ function selectRecordsInScope(fitFile, scopeIndex) {
     if (!m || m.kind !== 'data' || !m.definition) continue;
     const t = typeof m.definition.messageType === 'number' ? m.definition.messageType : null;
     if (t === RECORD_MESSAGE_TYPE) {
-      records.push({ index: i, ts: timestampOf(m), msg: m });
+      records.push({ index: i, ts: messageTime(m), msg: m });
     } else if (t === SESSION_MESSAGE_TYPE || t === LAP_MESSAGE_TYPE) {
       firstSummary = { index: i, type: t };
       if (t === SESSION_MESSAGE_TYPE) {
         lastSessionIndex = i;
-        const ts = timestampOf(m);
+        const ts = messageTime(m);
         if (ts !== null) prevSession = { index: i, ts };
       } else {
-        const ts = timestampOf(m);
+        const ts = messageTime(m);
         if (ts !== null) prevLap = { index: i, ts };
       }
     }

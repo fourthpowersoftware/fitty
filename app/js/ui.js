@@ -77,6 +77,8 @@ export { buildInspectorData } from './ui/inspector.js';
 export { fieldEditability, messageCursor, buildEditableRows, trySetField,
          tryDeleteField, tryRecalc, typeHasDirty } from './ui/editing.js';
 export { save, editedName } from './ui/save.js';
+import { recordingsOf, replaceRecording } from './recordings.js';
+import { fileStatus, warningsLabel, recordingLabels, checksumQuestion } from './ui/file-status.js'; // Milestone 10
 import { buildRows, regionRecordMsgs } from './ui/rows.js';
 import { unchangedMergeFields } from './ui/merge-resolution.js';
 import { createProfilePanel } from './ui/profile-panel.js'; // T45: SVG data-profile renderer factory (Phase C)
@@ -95,7 +97,12 @@ export { fieldKeptIdentically, unchangedMergeFields } from './ui/merge-resolutio
 // via the preference store) and `mergeRunSel` (the selected run's index in
 // merged mode, or null).
 
-const state = { fitFile: null, selection: null, sourceName: null, mergeMode: false, mergeRunSel: null, mergeUndo: null }; // T32: one-level merge-undo snapshot
+// Milestone 10: `file` is the whole open file, what Save writes. `fitFile` is the
+// recording on screen (the same object when the file holds one), so everything
+// below it keeps working on one activity. `parkedUndo` keeps the merge undo of
+// the recordings that aren't on screen, by index.
+
+const state = { file: null, recordingIndex: 0, parkedUndo: new Map(), fitFile: null, selection: null, sourceName: null, mergeMode: false, mergeRunSel: null, mergeUndo: null }; // T32: one-level merge-undo snapshot
 
 // T23 — the one-shot merge confirmation ("Merged Laps N–M into one lap"),
 // appended to the next non-empty profile info line by renderProfile's
@@ -111,7 +118,8 @@ export function getSelection() {
 }
 
 /**
- * The currently loaded FitFile, or null.
+ * The FitFile on screen, or null: the open file, or the picked recording of a
+ * joined one.
  * @returns {object|null}
  */
 export function getFitFile() {
@@ -220,6 +228,15 @@ export function init() {
   const empty = document.getElementById('table-empty');
   const errorEl = document.getElementById('load-error');
   const infoEl = document.getElementById('file-info');
+  const warningsEl = document.getElementById('file-warnings'); // Milestone 10
+  const warningsCountEl = document.getElementById('file-warnings-count');
+  const warningsTextEl = document.getElementById('file-warnings-text');
+  const recordingPick = document.getElementById('recording-pick');
+  const recordingSelect = document.getElementById('recording-select');
+  const checksumAsk = document.getElementById('checksum-ask');
+  const checksumText = document.getElementById('checksum-ask-text');
+  const checksumFix = document.getElementById('checksum-fix');
+  const checksumCancel = document.getElementById('checksum-cancel');
   const saveBtn = document.getElementById('save-btn');
   const saveErrorEl = document.getElementById('save-error');
   const inspectorTable = document.getElementById('inspector-table');
@@ -506,6 +523,62 @@ export function init() {
     renderProfile(); // T21: row select moves/clears the lap region highlight
   };
 
+  // Milestone 10 — the checksum question, shown by Save in place of saving.
+  const closeChecksumAsk = () => {
+    if (checksumAsk) checksumAsk.hidden = true;
+  };
+
+  // Milestone 10 — the status line, the warnings in full, and the picker, for the
+  // open file or for none.
+  const renderFileStatus = () => {
+    const { file } = state;
+    if (infoEl) {
+      infoEl.textContent = file ? fileStatus(state.sourceName, file) : '';
+      infoEl.hidden = !file;
+    }
+    const warned = file !== null && file.warnings.length > 0;
+    if (warningsEl) warningsEl.hidden = !warned;
+    if (warningsCountEl) warningsCountEl.textContent = warned ? warningsLabel(file) : '';
+    if (warningsTextEl) warningsTextEl.textContent = warned ? file.warnings.join('\n') : '';
+    const labels = file ? recordingLabels(file) : [];
+    if (recordingPick) recordingPick.hidden = labels.length < 2;
+    if (recordingSelect) {
+      recordingSelect.replaceChildren(...labels.map((label, i) => {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = label;
+        return option;
+      }));
+      recordingSelect.value = String(state.recordingIndex);
+    }
+  };
+
+  // Milestone 10 — put another recording on screen. Edits live on the recordings
+  // themselves, so they stay; only the merge undo has to be set aside.
+  const showRecording = (index) => {
+    const recording = state.file ? recordingsOf(state.file)[index] : undefined;
+    if (!recording || index === state.recordingIndex) return;
+    state.parkedUndo.set(state.recordingIndex, state.mergeUndo);
+    state.recordingIndex = index;
+    state.fitFile = recording;
+    state.mergeUndo = state.parkedUndo.get(index) ?? null;
+    if (undoMergeBtn) undoMergeBtn.hidden = state.mergeUndo === null;
+    state.selection = null;
+    state.mergeRunSel = null;
+    mergeNotice = null;
+    clearInspectorError();
+    clearMergeError();
+    clearMergeCaveat();
+    renderTable(buildRows(recording));
+    renderInspector();
+    renderProfile();
+    updateMergeBtn();
+    updateSaveMergeBtn();
+  };
+  if (recordingSelect) {
+    recordingSelect.addEventListener('change', () => showRecording(Number(recordingSelect.value)));
+  }
+
   picker.addEventListener('change', async () => {
     const file = picker.files && picker.files[0];
     clearError();
@@ -513,6 +586,12 @@ export function init() {
       if (pickName) pickName.textContent = 'No file chosen'; // T28
       return;
     }
+    state.file = null;
+    state.fitFile = null;
+    state.recordingIndex = 0;
+    state.parkedUndo.clear();
+    renderFileStatus(); // the previous file's line goes while the next one loads
+    closeChecksumAsk();
     state.selection = null;
     clearInspectorError();
     state.sourceName = file.name;
@@ -533,20 +612,18 @@ export function init() {
     }
     if (saveBtn) saveBtn.disabled = true; // re-enabled on successful load
     try {
-      const fitFile = await loadFile(file);
+      const opened = await loadFile(file);
+      const fitFile = recordingsOf(opened)[0];
+      state.file = opened;
       state.fitFile = fitFile;
       renderTable(buildRows(fitFile));
       renderProfile(); // T20: (re)draw the data profile for the new file
       updateMergeBtn(); // T22: enable/disable the toggle for this file's laps
       updateSaveMergeBtn(); // T23: disabled until a run is selected
       if (empty) empty.hidden = true;
-      if (infoEl) {
-        const dataCount = fitFile.messages.filter((m) => m && m.kind === 'data').length;
-        infoEl.textContent = `${file.name} — ${dataCount} data messages` +
-          (fitFile.warnings && fitFile.warnings.length ? ` (${fitFile.warnings.length} warnings)` : '');
-      }
+      renderFileStatus();
       if (saveBtn) {
-        const reason = saveBlockReason(fitFile);
+        const reason = saveBlockReason(opened);
         saveBtn.disabled = reason!== null;
         if (saveErrorEl) {
           if (reason) {
@@ -560,7 +637,9 @@ export function init() {
       }
     } catch (err) {
       // Errors surface as a message, never as a crash.
+      state.file = null;
       state.fitFile = null;
+      renderFileStatus();
       renderProfile(); // T20: reset the panel to its empty state
       updateMergeBtn(); // T22: nothing to merge without a file
       updateSaveMergeBtn(); // T23
@@ -699,6 +778,7 @@ export function init() {
     undoMergeBtn.addEventListener('click', () => {
       if (!state.mergeUndo) return;
       state.fitFile = state.mergeUndo;
+      state.file = replaceRecording(state.file, state.recordingIndex, state.fitFile);
       state.mergeUndo = null;
       undoMergeBtn.hidden = true;
       // The snapshot's messages are DIFFERENT objects from the ones the
@@ -714,7 +794,7 @@ export function init() {
       renderProfile(); // consumes mergeNotice into the info line
       updateMergeBtn();
       updateSaveMergeBtn();
-      if (saveBtn) saveBtn.disabled = saveBlockReason(state.fitFile)!== null; // respect save gate for the restored file
+      if (saveBtn) saveBtn.disabled = saveBlockReason(state.file)!== null; // respect save gate for the restored file
       refreshTableDirty(); // T19: edited markers follow the restored messages
     });
   }
@@ -722,10 +802,26 @@ export function init() {
   // Save (T12): encode the loaded FitFile and offer it as a Blob download
   // named <source>-edited.fit (editedName). Failures (e.g. a dirty message
   // that cannot be re-encoded) surface as a message, not a crash.
+  const download = () => {
+    closeChecksumAsk();
+    try {
+      const bytes = save(state.file);
+      triggerDownload(bytes, editedName(state.sourceName));
+      if (saveErrorEl) {
+        saveErrorEl.textContent = '';
+        saveErrorEl.hidden = true;
+      }
+    } catch (err) {
+      if (saveErrorEl) {
+        saveErrorEl.textContent = `Save failed: ${err && err.message ? err.message : String(err)}`;
+        saveErrorEl.hidden = false;
+      }
+    }
+  };
   if (saveBtn) {
     saveBtn.addEventListener('click', () => {
-      if (!state.fitFile) return;
-      const blockReason = saveBlockReason(state.fitFile);
+      if (!state.file) return;
+      const blockReason = saveBlockReason(state.file);
       if (blockReason!== null) {
         if (saveErrorEl) {
           saveErrorEl.textContent = blockReason;
@@ -733,21 +829,23 @@ export function init() {
         }
         return;
       }
-      try {
-        const bytes = save(state.fitFile);
-        triggerDownload(bytes, editedName(state.sourceName));
-        if (saveErrorEl) {
-          saveErrorEl.textContent = '';
-          saveErrorEl.hidden = true;
-        }
-      } catch (err) {
-        if (saveErrorEl) {
-          saveErrorEl.textContent = `Save failed: ${err && err.message ? err.message : String(err)}`;
-          saveErrorEl.hidden = false;
-        }
+      // Milestone 10: saving writes correct checksums, which would hide that the
+      // file was damaged, so ask first. Without an answer nothing is saved.
+      const question = checksumQuestion(state.file);
+      if (question !== null && checksumAsk && checksumText) {
+        checksumText.textContent = question;
+        checksumAsk.hidden = false;
+        return;
       }
+      download();
     });
   }
+  if (checksumFix) {
+    checksumFix.addEventListener('click', () => {
+      if (state.file && checksumAsk && !checksumAsk.hidden) download();
+    });
+  }
+  if (checksumCancel) checksumCancel.addEventListener('click', closeChecksumAsk);
 
   updateMergeBtn(); // T22: initial toggle state (disabled until a mergeable file loads)
   updateSaveMergeBtn(); // T23: initial state (disabled until a run is selected)

@@ -31,14 +31,37 @@ const FILE_CRC_SIZE = 2;
  * 0x2E ('.'), 0x46 ('F'), 0x49 ('I'), 0x54 ('T').
  */
 const FIT_DATA_TYPE = [0x2e, 0x46, 0x49, 0x54];
+/**
+ * A header is 12 bytes, or 14 and up: the protocol lets it grow, and a reader
+ * goes by the size in byte 0. 13 can't hold a whole checksum, so it is refused.
+ * @param {number} size
+ * @returns {boolean}
+ */
+export function isHeaderSize(size) {
+  return size === HEADER_SIZE_WITHOUT_CRC || size >= HEADER_SIZE_WITH_CRC;
+}
+
+/**
+ * True when a recording's header plausibly starts at `start`: a legal header
+ * size in its first byte and ".FIT" at offset 8. Never throws.
+ * @param {Uint8Array|number[]} bytes
+ * @param {number} [start]
+ * @returns {boolean}
+ */
+export function hasFitHeaderAt(bytes, start = 0) {
+  if (bytes.length - start < HEADER_SIZE_WITHOUT_CRC || !isHeaderSize(bytes[start])) return false;
+  return FIT_DATA_TYPE.every((byte, i) => bytes[start + 8 + i] === byte);
+}
+
 /** A stored header dataCrc of 0x0000 is treated as "absent" (FIT profile reference). */
 const ABSENT_HEADER_CRC = 0x0000;
 
 /**
  * @typedef {object} FitHeader
- * @property {12|14} size         header size in bytes.
- * @property {number|null} dataCrc 2-byte header CRC (14-byte headers only);
+ * @property {number} size         header size in bytes: 12, or 14 and up.
+ * @property {number|null} dataCrc 2-byte header CRC (14-byte headers and longer);
  *                                 null for 12-byte headers.
+ * @property {Uint8Array} [extra]  bytes 14 and up of a header longer than 14.
  * @property {number} protocolVersion 1-byte protocol version (e.g. 0x20).
  * @property {number} profileVersion  u16 LE profile version (e.g. 0x0882 = 2178).
  * @property {number} dataSize       u32 LE byte count between header and file CRC.
@@ -50,7 +73,7 @@ const ABSENT_HEADER_CRC = 0x0000;
  * A sequence passes when ALL of the following hold:
  *   1. length ≥ 14 (the minimum size of any valid FIT file: a 12-byte header
  *      with zero data plus the trailing 2-byte file CRC),
- *   2. `headerSize` (byte 0) is 12 or 14,
+ *   2. `headerSize` (byte 0) is 12, or 14 and up,
  *   3. the 4 bytes at offset 8 are exactly ".FIT".
  *
  * This is a detection helper: it is permissive about the input type (anything
@@ -72,25 +95,16 @@ export function isFit(bytes) {
   if (bytes.length < 14) {
     return false;
   }
-  const headerSize = bytes[0];
-  if (headerSize !== HEADER_SIZE_WITH_CRC && headerSize !== HEADER_SIZE_WITHOUT_CRC) {
-    return false;
-  }
-  for (let i = 0; i < FIT_DATA_TYPE.length; i++) {
-    if (bytes[8 + i] !== FIT_DATA_TYPE[i]) {
-      return false;
-    }
-  }
-  return true;
+  return hasFitHeaderAt(bytes);
 }
 
 /**
- * Parse a 12- or 14-byte FIT header (SPEC §5.3); `dataCrc` is null for
- * 12-byte headers.
+ * Parse a FIT header of 12 bytes, or of 14 and up (SPEC §5.3); `dataCrc` is
+ * null for 12-byte headers, and `extra` holds what follows byte 13.
  *
  * Throws (RangeError) when the buffer is structurally incapable of holding the
  * declared header: too short to read a 12-byte header, an invalid headerSize
- * value, or a 14-byte header with fewer than 14 bytes present. The caller is
+ * value, or fewer bytes than the declared header size. The caller is
  * expected to gate on `isFit` first; this is the precise reader.
  *
  * @param {Uint8Array|number[]} bytes
@@ -106,9 +120,9 @@ export function parseHeader(bytes) {
     );
   }
   const headerSize = readU8(bytes, 0);
-  if (headerSize !== HEADER_SIZE_WITH_CRC && headerSize !== HEADER_SIZE_WITHOUT_CRC) {
+  if (!isHeaderSize(headerSize)) {
     throw new RangeError(
-      `parseHeader: invalid headerSize ${headerSize} (must be ${HEADER_SIZE_WITHOUT_CRC} or ${HEADER_SIZE_WITH_CRC})`
+      `parseHeader: invalid headerSize ${headerSize} (must be ${HEADER_SIZE_WITHOUT_CRC}, or ${HEADER_SIZE_WITH_CRC} and up)`
     );
   }
   if (bytes.length < headerSize) {
@@ -120,8 +134,12 @@ export function parseHeader(bytes) {
   const profileVersion = readU16(bytes, 2, 'le');
   const dataSize = readU32(bytes, 4, 'le');
   const dataCrc =
-    headerSize === HEADER_SIZE_WITH_CRC ? readU16(bytes, 12, 'le') : null;
-  return { size: headerSize, dataCrc, protocolVersion, profileVersion, dataSize };
+    headerSize >= HEADER_SIZE_WITH_CRC ? readU16(bytes, 12, 'le') : null;
+  const header = { size: headerSize, dataCrc, protocolVersion, profileVersion, dataSize };
+  if (headerSize > HEADER_SIZE_WITH_CRC) {
+    header.extra = Uint8Array.from(bytes.slice(HEADER_SIZE_WITH_CRC, headerSize));
+  }
+  return header;
 }
 
 /**
@@ -131,7 +149,7 @@ export function parseHeader(bytes) {
  *
  * Checks performed:
  *   1. `header.dataSize` vs `raw.length − header.size − 2` (the file CRC).
- *   2. Header `dataCrc` (14-byte headers only). A stored value of 0x0000 is
+ *   2. Header `dataCrc` (14-byte headers and longer; it covers bytes 0-11 only). A stored value of 0x0000 is
  *      treated as absent (no check) to match the FIT profile reference.
  *   3. Stored file CRC (last 2 bytes, little-endian) vs the CRC-16 computed
  *      over `header + data` (i.e. everything except those final 2 bytes).
@@ -174,8 +192,8 @@ export function checkIntegrity(fitFile) {
       );
     }
 
-    // (2) header dataCrc — 14-byte headers only; stored 0x0000 means absent.
-    if (headerSize === HEADER_SIZE_WITH_CRC && typeof header.dataCrc === 'number') {
+    // (2) header dataCrc — not in 12-byte headers; stored 0x0000 means absent.
+    if (headerSize >= HEADER_SIZE_WITH_CRC && typeof header.dataCrc === 'number') {
       if (header.dataCrc !== ABSENT_HEADER_CRC) {
         const computed = crc16(raw, 0, 12);
         if (header.dataCrc !== computed) {
