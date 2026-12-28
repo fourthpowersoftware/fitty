@@ -218,12 +218,27 @@ function updateAccumulationFromRawValues(state, messageType, info, rawValues) {
   });
 }
 
-function isDestinationOfPackedField(messageType, fieldNumber) {
-  for (let candidate = 0; candidate <= 0xff; candidate++) {
-    const info = getFieldInfo(messageType, candidate);
-    if (isValidComponentDefinition(info) && info.components.includes(fieldNumber)) return true;
+/**
+ * Packed-field layout of one message type, worked out from the profile once and
+ * kept: `sources` = field numbers that hold bit-packed components, and
+ * `destinations` = field numbers those components expand into. The profile is
+ * deep-frozen, so an entry can never go stale. Only types whose messages are
+ * opened in the inspector are ever looked up, one entry each.
+ */
+const packedLayouts = new Map();
+function packedLayout(messageType) {
+  let layout = packedLayouts.get(messageType);
+  if (layout === undefined) {
+    layout = { sources: new Set(), destinations: new Set() };
+    for (let candidate = 0; candidate <= 0xff; candidate++) {
+      const info = getFieldInfo(messageType, candidate);
+      if (!isValidComponentDefinition(info)) continue;
+      layout.sources.add(candidate);
+      for (const dest of info.components) layout.destinations.add(dest);
+    }
+    packedLayouts.set(messageType, layout);
   }
-  return false;
+  return layout;
 }
 
 function applyFieldToAccumulationState(state, messageType, f) {
@@ -241,22 +256,33 @@ function applyFieldToAccumulationState(state, messageType, f) {
     }
     return;
   }
-  if (f.value!== null && isDestinationOfPackedField(messageType, f.def.number)) {
+  if (f.value!== null && packedLayout(messageType).destinations.has(f.def.number)) {
     state.delete(`${messageType}:${f.def.number}`);
   }
 }
 
+/**
+ * Accumulated totals just before `dataMessage`, replayed from the messages in
+ * front of it. Only a message that holds a packed field shows these totals, and
+ * only messages of its own type can feed them, so everything else is skipped:
+ * a crafted file of many small messages used to freeze the tab here.
+ */
 function buildAccumulationState(dataMessage, fitFile) {
   const state = new Map();
   if (!fitFile || typeof fitFile!== 'object' ||!Array.isArray(fitFile.messages)) return state;
+  const messageType = dataMessage.definition && Number.isInteger(dataMessage.definition.messageType)
+   ? dataMessage.definition.messageType : null;
+  if (messageType === null) return state;
+  const { sources } = packedLayout(messageType);
+  const showsTotals = sources.size > 0 && dataMessage.fields.some(
+    (f) => f && typeof f === 'object' && f.def && !f.isDeveloper && sources.has(f.def.number)
+  );
+  if (!showsTotals) return state;
   const targetIndex = fitFile.messages.indexOf(dataMessage);
-  if (targetIndex < 0) return state;
   for (let i = 0; i < targetIndex; i++) {
     const msg = fitFile.messages[i];
     if (!msg || typeof msg!== 'object' ||!Array.isArray(msg.fields)) continue;
-    const messageType = msg.definition && Number.isInteger(msg.definition.messageType)
-     ? msg.definition.messageType : null;
-    if (messageType == null) continue;
+    if (!msg.definition || msg.definition.messageType!== messageType) continue;
     for (const field of msg.fields) applyFieldToAccumulationState(state, messageType, field);
   }
   return state;
