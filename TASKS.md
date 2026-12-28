@@ -13,10 +13,10 @@ Index of the array / compressed-timestamp work, Milestones 1–6.
 | 7 | Complete | This handoff note: tasks/milestone-7-64bit-editor-parity.md — 64-bit editor parity. Verification: 34/34 unit + 4/4 e2e. |
 | 8 | Complete | This handoff note: tasks/milestone-8-parse-display-robustness.md — parse/display robustness. Verification: 35/35 unit + 4/4 e2e. |
 | 9 | Complete | This handoff note: tasks/milestone-9-spec-code-drift-ui-editability.md — SPEC §6.2–6.4 reconciliation, multi-element editability, profile deep-freeze. Verification: 36/36 unit + 4/4 e2e. |
-| 10 | In progress | Never lose a byte: inspector freeze, joined recordings, stray bytes, header checksum and size, compressed times, file status. |
+| 10 | Complete | This handoff note: tasks/milestone-10-never-lose-a-byte.md — inspector freeze, joined recordings, stray bytes, header checksum and size, compressed times, file status. Replaces the compressed-time model of Milestone 1. Verification: see the note. |
 
 ## Current state
 
-- Milestones 1–9 complete.
-- Milestone 10 (never lose a byte) is in progress.
+- Milestones 1–10 complete.
+- Next is Milestone 11.
 - Worktree to be committed clean.

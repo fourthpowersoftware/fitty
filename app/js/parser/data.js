@@ -187,7 +187,7 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
       rawBytes = new Uint8Array(0);
       rawValue = null;
       value = null;
-      warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) has size 0 (variable-length); stored as empty raw bytes`);
+      warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) has size 0 (variable-length); stored as empty raw bytes (offset ${offset})`);
     } else {
       if (pos + size > bytes.length) {
         throw new RangeError(`parseDataMessage: field ${def.number} at offset ${pos} needs ${size} bytes but buffer ends at ${bytes.length}`);
@@ -197,7 +197,7 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
       rawValue = decoded.rawValue;
       value = decoded.value;
       if (size > 0 && decoded.rawValue === null && decoded.value === null) {
-        warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${def.baseType.toString(16)} width; stored as null, raw bytes preserved`);
+        warnings.push(`parseDataMessage: field ${def.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${def.baseType.toString(16)} width; stored as null, raw bytes preserved (offset ${offset})`);
       }
     }
     pos += size;
@@ -227,7 +227,7 @@ export function parseDataMessage(bytes, offset, definition, ctx) {
           endianness: definition.endianness,
         }, devRaw);
         if (size > 0 && decoded.rawValue === null && decoded.value === null) {
-          warnings.push(`parseDataMessage: developer field ${devDef.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${description.baseType.toString(16)} width; stored as null, raw bytes preserved`);
+          warnings.push(`parseDataMessage: developer field ${devDef.number} (localType ${localType}) size ${size} is not a multiple of base type 0x${description.baseType.toString(16)} width; stored as null, raw bytes preserved (offset ${offset})`);
         }
         fields.push({
           index: fields.length,

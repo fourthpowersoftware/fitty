@@ -180,4 +180,4 @@ async function run(page) {
   }
 }
 
-export default { name: "t04-bit-packed (e2e)", run };
+export default { name: "t04-bit-packed (e2e)", needsSample: false, run };

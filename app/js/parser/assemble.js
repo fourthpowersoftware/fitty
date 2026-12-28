@@ -231,7 +231,7 @@ function parseRecording(bytes, start, isLater) {
       // bytes preserved (lossless), but we flag it.
       if (!isKnownMessage(def.messageType)) {
         warnings.push(
-          `parse: unknown global message type 0x${def.messageType.toString(16)} (localType ${def.localType}); parsing generically, raw preserved`
+          `parse: unknown global message type 0x${def.messageType.toString(16)} (localType ${def.localType}); parsing generically, raw preserved (offset ${pos})`
         );
       }
 
@@ -239,7 +239,7 @@ function parseRecording(bytes, start, isLater) {
       for (const f of def.fields) {
         if (!isKnownBaseType(f.baseType)) {
           warnings.push(
-            `parse: unknown base type 0x${f.baseType.toString(16)} on field ${f.number} (message 0x${def.messageType.toString(16)}, localType ${def.localType}); decoding as raw bytes`
+            `parse: unknown base type 0x${f.baseType.toString(16)} on field ${f.number} (message 0x${def.messageType.toString(16)}, localType ${def.localType}); decoding as raw bytes (offset ${pos})`
           );
         }
       }
@@ -247,7 +247,7 @@ function parseRecording(bytes, start, isLater) {
       // Developer data fields (SPEC §8: parsed, raw kept, never re-derived; warn).
       if (Array.isArray(def.developerFields) && def.developerFields.length > 0) {
         warnings.push(
-          `parse: developer data on message 0x${def.messageType.toString(16)} (localType ${def.localType}): ${def.developerFields.length} field(s); raw preserved`
+          `parse: developer data on message 0x${def.messageType.toString(16)} (localType ${def.localType}): ${def.developerFields.length} field(s); raw preserved (offset ${pos})`
         );
       }
 

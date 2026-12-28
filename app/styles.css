@@ -11,6 +11,9 @@
 
 * { box-sizing: border-box; }
 
+/* A class that sets `display` must not bring a hidden element back. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -151,6 +154,34 @@ th {
   font-size: 0.9rem;
   margin: 0 0 0.5rem;
 }
+
+/* Milestone 10 — the parser's warnings in full, and the checksum question. */
+.file-warnings {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0 0 0.5rem;
+}
+
+.file-warnings summary { cursor: pointer; }
+
+.file-warnings pre {
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.checksum-ask {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.6rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+}
+
+.checksum-ask p { margin: 0 0 0.5rem; }
 
 .load-error {
   color: #b3261e;

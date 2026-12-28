@@ -286,12 +286,14 @@ The parser is **permissive**: it must never throw on a conforming-but-odd file; 
 - **Longer header** (above 14 bytes): keep the extra bytes.
 - **Header CRC of 0x0000**: legal, not checked, written back as 0x0000.
 - **Header CRC mismatch**: warn, still parse; recompute on encode.
-- **File CRC mismatch**: warn; recompute on encode.
+- **File CRC mismatch**: warn; recompute on encode. `encode()` corrects a wrong header or file CRC without asking. The page asks first, naming the recording, because a corrected checksum hides that the file was damaged; declining saves nothing.
 - **Truncated / trailing partial message**: stop at `dataSize`, warn.
 - **Joined recordings, stray bytes**: handled per §6.8.
 - **Compressed timestamp**: handled per §6.4.
 
-Every edge case above must round-trip byte-for-byte when unedited, per §5.1.
+Every edge case above must round-trip byte-for-byte when unedited, per §5.1, except a wrong CRC and an incomplete file, which can't be saved.
+
+The page always shows one status line for an open file (recordings, messages, bytes, warnings) and lets the warnings be read in full, with an offset where there is one. With more than one recording there is a picker, and edits survive switching.
 
 ---
 
