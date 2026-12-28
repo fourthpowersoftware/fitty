@@ -1,7 +1,7 @@
 # FIT File Editor
 
 A browser-based viewer and editor for Garmin **FIT** (`.fit`) activity files. It
-parses a `.fit` file entirely in the browser — 12- and 14-byte headers,
+parses a `.fit` file entirely in the browser — headers of any legal size, joined recordings,
 CRC-16 (FF01), definition and data messages, compressed timestamps, bit-packed
 fields, big-endian files, developer-data fields, and unknown message/field
 types — shows a message table with a per-field inspector, and re-encodes the

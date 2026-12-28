@@ -18,7 +18,7 @@
  *   renormalization requires the true previous-message chain.)
  */
 
-import { parseHeader, checkIntegrity } from './header.js';
+import { parseHeader, checkIntegrity, hasFitHeaderAt } from './header.js';
 import { parseDefinitionMessage } from './definition.js';
 import { parseDataMessage, TIMESTAMP_FIELD_NUMBER } from './data.js';
 import { __messageNames, __baseTypeNames } from '../profile.js';
@@ -31,8 +31,8 @@ import { __messageNames, __baseTypeNames } from '../profile.js';
 const TIME_FROM_EPOCH_MESG = 129;
 // Within a TFE message, field 0 is the "local timestamp" (epoch seconds).
 const TFE_FIELD = 0;
-// The 4-byte ".FIT" dataType marker (also the min length for a valid file).
-const FIT_SIGNATURE = 0x2e464954; // ".FIT" as a u32
+// The trailing checksum of every recording.
+const FILE_CRC_SIZE = 2;
 // Local types 0..15 (the low nibble of a message header byte).
 const NUM_LOCAL_TYPES = 16;
 
@@ -62,7 +62,7 @@ function isKnownBaseType(baseType) {
  * True when the buffer looks like the start of a FIT file (SPEC §6.1).
  *
  * Checks, in order: length ≥ 16 (14-byte header + 2-byte file CRC floor),
- * headerSize (byte 0) ∈ {12,14}, and the 4 bytes at offset 8 equal ".FIT".
+ * headerSize (byte 0) 12, or 14 and up, and ".FIT" at offset 8.
  * Never throws; returns false for null / too-short / malformed input.
  *
  * @param {Uint8Array} bytes
@@ -70,26 +70,16 @@ function isKnownBaseType(baseType) {
  */
 function looksLikeFit(bytes) {
   if (!bytes || typeof bytes.length !== 'number') return false;
-  if (bytes.length < 16) return false;
-  const hs = bytes[0];
-  if (hs !== 12 && hs !== 14) return false;
-  // 4 bytes at offset 8, read little-endian (".FIT" = 0x2E 0x46 0x49 0x54).
-  return (
-    bytes[8] === 0x2e &&
-    bytes[9] === 0x46 &&
-    bytes[10] === 0x49 &&
-    bytes[11] === 0x54
-  );
+  return bytes.length >= 16 && hasFitHeaderAt(bytes);
 }
 
 /**
  * Parse a whole FIT file into the FitFile model (SPEC §5.2).
  *
- * Walks the data section in order, threading the active definition per local
- * type (0..15), the compressed-timestamp chain base (T23: the previous
- * message's resolvable timestamp, seeded by message-129 field 0), and a
- * permissive-warnings array. Definitions and data messages are kept
- * interleaved, in file order, in `messages[]`.
+ * A file holds one recording, or several joined end to end (SPEC §6.8). Each has
+ * its own header, messages and checksum, and local types and the time chain start
+ * again in each. After a recording ends, the rest is another recording when a
+ * plausible header follows; anything else is kept as stray bytes.
  *
  * **Permissive (SPEC §8) — never throws** on a conforming-but-odd file:
  * unknown global message types, unknown base types, developer-data fields,
@@ -100,17 +90,19 @@ function looksLikeFit(bytes) {
  * than throwing, and a malformed header that defeats `parseHeader` is
  * surfaced as a warning too.
  *
- * **Lossless invariant (SPEC §5.1):** concatenating the `header` bytes + every
- * `msg.raw` + the stored 2-byte `fileCrc` reproduces the original `bytes`
- * exactly — the T08 acceptance check for the sample ride.
+ * **Lossless invariant (SPEC §5.1):** for each recording, its `header` bytes +
+ * every `msg.raw` + its stored 2-byte `fileCrc`, one recording after the other
+ * and then the stray bytes, reproduce the original `bytes` exactly.
  *
  * @param {Uint8Array} bytes the whole file.
  * @returns {object} FitFile per SPEC §5.2:
- *   { raw, header, messages, fileCrc, warnings }.
+ *   { raw, header, messages, fileCrc, warnings, incomplete }, plus
+ *   `strayBytes` ({ offset, bytes }) when something follows the last recording,
+ *   and `recordings` when there are two or more. Then `header`, `messages` and
+ *   `fileCrc` are the first recording's; `warnings` and `incomplete` speak for
+ *   the whole file. Read recordings through `recordingsOf()`.
  */
 export function parse(bytes) {
-  const warnings = [];
-
   // --- input guard (the one case we do not attempt a full walk) ------------
   if (Array.isArray(bytes)) {
     bytes = Uint8Array.from(bytes);
@@ -128,24 +120,82 @@ export function parse(bytes) {
     };
   }
 
-  if (!looksLikeFit(bytes)) {
+  const recordings = [];
+  let pos = 0;
+  do {
+    const recording = parseRecording(bytes, pos, recordings.length > 0);
+    recordings.push(recording);
+    pos += recording.raw.length;
+  } while (hasFitHeaderAt(bytes, pos));
+
+  const joined = recordings.length > 1;
+  const first = recordings[0];
+  const fitFile = { ...first, raw: bytes };
+  delete fitFile.offset;
+  if (joined) {
+    // An empty but whole recording loses nothing, so it doesn't hold up the rest.
+    if (recordings.some((r) => r.messages.length > 0)) {
+      for (const r of recordings) {
+        if (r.header !== null && r.header.dataSize === 0) r.incomplete = r.raw.length < r.header.size + FILE_CRC_SIZE;
+      }
+    }
+    fitFile.recordings = recordings;
+    fitFile.warnings = recordings.flatMap(
+      (r, i) => r.warnings.map((w) => `Recording ${i + 1}: ${w}`)
+    );
+    fitFile.incomplete = recordings.some((r) => r.incomplete);
+  }
+  if (pos < bytes.length) {
+    fitFile.strayBytes = { offset: pos, bytes: bytes.slice(pos) };
+    fitFile.warnings.push(
+      `parse: ${bytes.length - pos} stray byte(s) at offset ${pos}, after the last recording; kept as they are`
+    );
+  }
+  return fitFile;
+}
+
+/**
+ * Parse the one recording that starts at `start`.
+ *
+ * Walks its data section in order, threading the active definition per local
+ * type (0..15), the compressed-timestamp chain base (T23: the previous
+ * message's resolvable timestamp, seeded by message-129 field 0), and a
+ * permissive-warnings array. Definitions and data messages are kept
+ * interleaved, in file order, in `messages[]`. Message offsets, and offsets
+ * named in warnings, count from the start of the file.
+ *
+ * @param {Uint8Array} bytes the whole file.
+ * @param {number} start where the recording's header begins.
+ * @param {boolean} isLater true for the second recording on: one that is cut
+ *   short anywhere is incomplete.
+ * @returns {object} { offset, raw, header, messages, fileCrc, warnings, incomplete }
+ *   where `raw` is the recording's own bytes.
+ */
+function parseRecording(bytes, start, isLater) {
+  const warnings = [];
+  const rest = bytes.subarray(start);
+
+  if (!looksLikeFit(rest)) {
     warnings.push('parse: does not look like a FIT file (headerSize/.FIT signature check failed); still attempting to parse');
   }
 
   // --- header (SPEC §5.3) ---------------------------------------------------
   let header;
   try {
-    header = parseHeader(bytes);
+    header = parseHeader(rest);
   } catch (err) {
     warnings.push(`parse: could not read the file header (${err.message}); stopping after a null header`);
-    return { raw: bytes, header: null, messages: [], fileCrc: null, warnings, incomplete: true };
+    return { offset: start, raw: rest, header: null, messages: [], fileCrc: null, warnings, incomplete: true };
   }
 
-  // --- stored file CRC (last 2 bytes, little-endian; SPEC §6.7) ------------
-  let fileCrc = null;
-  if (bytes.length >= 2) {
-    fileCrc = (bytes[bytes.length - 1] << 8) | bytes[bytes.length - 2];
-  }
+  const dataStart = start + header.size;
+  const dataEnd = dataStart + header.dataSize;
+  // The recording's own bytes: up to its checksum, or all that is left.
+  const cutShort = dataEnd + FILE_CRC_SIZE > bytes.length;
+  const raw = cutShort ? rest : bytes.subarray(start, dataEnd + FILE_CRC_SIZE);
+
+  // --- stored checksum (last 2 bytes, little-endian; SPEC §6.7) ------------
+  const fileCrc = (raw[raw.length - 1] << 8) | raw[raw.length - 2];
 
   // --- message state machine (SPEC §5.2, §6.2, §6.3, §6.4) -----------------
   const messages = [];
@@ -165,23 +215,23 @@ export function parse(bytes) {
   // TFE — the real-world case — the two models agree.)
   let chainBase = null;
 
-  const dataStart = header.size;
-  const dataEnd = header.size + header.dataSize;
-
   let pos = dataStart;
   // Guard: the walk may run to the data section's declared end, but never past
-  // the actual buffer (a corrupt/short dataSize must not make us read OOB).
+  // the actual buffer (a corrupt/short dataSize must not make us read OOB). The
+  // readers get a view that ends there, so no message can reach into the
+  // checksum or the next recording.
   const hardEnd = Math.min(dataEnd, bytes.length);
+  const view = bytes.subarray(0, hardEnd);
   let walkIncomplete = false;
 
   while (pos < hardEnd) {
-    const headerByte = bytes[pos];
+    const headerByte = view[pos];
 
     if ((headerByte & 0x80) === 0 && (headerByte & 0x40)) {
       // ---- definition message (bit 6 set, bit 7 clear) --------------------
       let def;
       try {
-        def = parseDefinitionMessage(bytes, pos);
+        def = parseDefinitionMessage(view, pos);
       } catch (err) {
         warnings.push(`parse: definition message at offset ${pos} failed to parse (${err.message}); stopping walk`);
         walkIncomplete = true;
@@ -236,7 +286,7 @@ export function parse(bytes) {
 
     let data;
     try {
-      data = parseDataMessage(bytes, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions });
+      data = parseDataMessage(view, pos, def, { timeFromEpoch: chainBase, warnings, fieldDescriptions });
     } catch (err) {
       warnings.push(`parse: data message at offset ${pos} (localType ${localType}) failed to parse (${err.message}); stopping walk`);
       walkIncomplete = true;
@@ -296,22 +346,16 @@ export function parse(bytes) {
   // --- permissive integrity warnings (SPEC §8) -------------------------------
   // checkIntegrity returns a human-readable warning list (empty = consistent);
   // merge it so a single `warnings` array carries every non-fatal issue.
-  warnings.push(...checkIntegrity({ raw: bytes, header, fileCrc }));
+  warnings.push(...checkIntegrity({ raw, header, fileCrc }));
 
+  if (messages.length === 0) {
+    warnings.push('parse: file contains no messages');
+  }
   const incomplete =
     walkIncomplete ||
     pos < dataEnd ||
-    (bytes.length > 0 && messages.length === 0);
-  if (bytes.length > 0 && messages.length === 0) {
-    warnings.push('parse: file contains no messages');
-  }
+    (isLater && cutShort) ||
+    messages.length === 0;
 
-  return {
-    raw: bytes,
-    header,
-    messages,
-    fileCrc,
-    warnings,
-    incomplete,
-  };
+  return { offset: start, raw, header, messages, fileCrc, warnings, incomplete };
 }

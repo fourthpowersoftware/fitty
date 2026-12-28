@@ -19,16 +19,19 @@
  *         the same byte layout as the parser's `readCompressedTimestamp`.
  *
  * Strategy (mirrors the parser's lossless invariant):
- *   1. REBUILD the header (12 or 14 bytes) from `header.{size, protocolVersion,
- *      profileVersion}`, with `dataSize` = the SUM of every message's `raw`
- *      length (never the stored `header.dataSize`), and — for 14-byte headers
- *      only — `dataCrc` = FF01 over the 12 header bytes (0..11).
+ *   1. REBUILD the header (12 bytes, or 14 and up) from `header.{size,
+ *      protocolVersion, profileVersion, extra}`, with `dataSize` = the SUM of
+ *      every message's `raw` length (never the stored `header.dataSize`), and —
+ *      not in 12-byte headers — `dataCrc` = FF01 over the 12 header bytes
+ *      (0..11), unless the stored one is 0x0000 ("not given"), which stays.
  *   2. APPEND each message's bytes in file order:
  *        - non-dirty message → its `raw` unchanged (definitions and data
  *          interleaved, exactly as `parse` stored them);
  *        - dirty DataMessage → `reEncodeDataMessage(msg)` (T14).
  *   3. APPEND the recomputed file CRC-16 (FF01 over header + data, i.e.
  *      everything except the final 2 bytes) as u16 LE.
+ *   A joined file repeats this for each recording, and stray bytes after the
+ *   last one follow unchanged (SPEC §6.8).
  *
  * Why the rebuild is byte-for-byte identical for a well-formed file: the
  * rebuilt 12/14 header bytes equal the original (same size / protocolVersion /
@@ -37,7 +40,7 @@
  * stored one. A file whose stored CRCs are wrong is "corrected" — the output
  * is the canonical form, so a correct round-trip requires a well-formed input.
  *
- * Depends on: buffer (endianness-aware writes), crc16 (FF01 CRC-16).
+ * Depends on: buffer (endianness-aware writes), crc16 (FF01 CRC-16), recordings.
  *
  * Protocol reference: the FIT file-header layout and the "recompute CRCs
  * on write" behaviour follow the FIT protocol's file-format definition (see
@@ -48,8 +51,9 @@
 
 import { writeU8, writeU16, writeU32 } from './buffer.js';
 import { crc16 } from './crc16.js';
+import { recordingsOf } from './recordings.js';
 
-/** 14-byte header = carries a 2-byte header CRC (dataCrc). */
+/** 14-byte header and longer = carries a 2-byte header CRC (dataCrc). */
 const HEADER_SIZE_WITH_CRC = 14;
 /** 12-byte header = no header CRC (dataCrc is null). */
 const HEADER_SIZE_WITHOUT_CRC = 12;
@@ -278,24 +282,38 @@ export function reEncodeDataMessage(msg) {
  *
  * @param {object} fitFile a parsed FitFile (SPEC §5.4):
  *   `{ raw, header, messages, fileCrc, warnings }` where `header` is
- *   `{ size: 12|14, protocolVersion, profileVersion, dataSize, dataCrc }` and
+ *   `{ size, protocolVersion, profileVersion, dataSize, dataCrc, extra? }` and
  *   `messages` is the in-order array of Definition/Data messages, each carrying
  *   its exact `raw` bytes and a (possibly absent) `dirty` flag.
  * @returns {Uint8Array} the encoded file bytes (header + data + file CRC).
  * @throws {TypeError} on a missing/malformed `fitFile`, `header`, or `messages`,
  *   a message without a usable `raw` byte sequence, or a dirty message whose
  *   re-encoding fails input validation (reEncodeDataMessage).
- * @throws {RangeError} on an invalid `header.size` (not 12 or 14), an
+ * @throws {RangeError} on an invalid `header.size` (not 12, nor 14 and up), an
  *   out-of-range `protocolVersion`/`profileVersion`, a dirty message that is
  *   not a DataMessage, or a dirty message with an inconsistent field layout
  *   (from reEncodeDataMessage).
  */
 export function encode(fitFile) {
-  // --- input guard ---------------------------------------------------------
   if (!fitFile || typeof fitFile !== 'object') {
     throw new TypeError('encode: fitFile is required');
   }
-  const { header, messages } = fitFile;
+  const parts = recordingsOf(fitFile).map(encodeRecording);
+  if (fitFile.strayBytes) parts.push(fitFile.strayBytes.bytes);
+  if (parts.length === 1) return parts[0];
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let pos = 0;
+  for (const part of parts) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
+/** Encode one recording: its header, messages and checksum. */
+function encodeRecording(recording) {
+  // --- input guard ---------------------------------------------------------
+  const { header, messages } = recording;
   if (!header || typeof header.size !== 'number') {
     throw new TypeError('encode: fitFile.header (with a numeric .size) is required');
   }
@@ -304,9 +322,9 @@ export function encode(fitFile) {
   }
 
   const headerSize = header.size;
-  if (headerSize !== HEADER_SIZE_WITHOUT_CRC && headerSize !== HEADER_SIZE_WITH_CRC) {
+  if (headerSize !== HEADER_SIZE_WITHOUT_CRC && !(Number.isInteger(headerSize) && headerSize >= HEADER_SIZE_WITH_CRC && headerSize <= 255)) {
     throw new RangeError(
-      `encode: invalid headerSize ${headerSize} (must be ${HEADER_SIZE_WITHOUT_CRC} or ${HEADER_SIZE_WITH_CRC})`
+      `encode: invalid headerSize ${headerSize} (must be ${HEADER_SIZE_WITHOUT_CRC}, or ${HEADER_SIZE_WITH_CRC} and up)`
     );
   }
   if (!Number.isInteger(header.protocolVersion) || header.protocolVersion < 0 || header.protocolVersion > 255) {
@@ -354,7 +372,7 @@ export function encode(fitFile) {
   const totalSize = headerSize + dataBytes + FILE_CRC_SIZE;
   const out = new Uint8Array(totalSize);
 
-  // --- rebuild the header (12 or 14) --------------------------------------
+  // --- rebuild the header (12, or 14 and up) --------------------------------------
   writeU8(out, 0, headerSize); //                 +0  headerSize
   writeU8(out, 1, header.protocolVersion); //      +1  protocolVersion
   writeU16(out, 2, header.profileVersion, 'le'); // +2  profileVersion (u16 LE)
@@ -362,9 +380,13 @@ export function encode(fitFile) {
   for (let i = 0; i < FIT_DATA_TYPE.length; i++) { // +8  ".FIT"
     out[8 + i] = FIT_DATA_TYPE[i];
   }
-  if (headerSize === HEADER_SIZE_WITH_CRC) {
-    // +12 dataCrc = FF01 over the 12 header bytes (0..11), u16 LE.
-    writeU16(out, 12, crc16(out, 0, HEADER_CRC_INPUT_SIZE), 'le');
+  if (headerSize >= HEADER_SIZE_WITH_CRC) {
+    // +12 dataCrc = FF01 over the 12 header bytes (0..11), u16 LE. A stored
+    // 0x0000 means "not given" and stays, whatever was edited.
+    const dataCrc = header.dataCrc === 0 ? 0 : crc16(out, 0, HEADER_CRC_INPUT_SIZE);
+    writeU16(out, 12, dataCrc, 'le');
+    // +14 whatever a longer header carries, unchanged.
+    if (header.extra) out.set(header.extra, HEADER_SIZE_WITH_CRC);
   }
 
   // --- append each message's raw unchanged, in file order -------------------
