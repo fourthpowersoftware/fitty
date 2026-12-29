@@ -37,12 +37,14 @@ export function spliceRuns(points, runs) {
     if (!run || !Array.isArray(run.regions)) continue;
     for (const region of run.regions) {
       if (!region || !Number.isInteger(region.startIdx) || !Number.isInteger(region.endIdx)) continue;
+      if (!Number.isFinite(region.startT)) continue;
       // Skip the boundary record when this region starts exactly where the
       // previous one ended (it was already emitted with the earlier offset).
       const from = region.startIdx === lastIdx ? region.startIdx + 1 : region.startIdx;
       for (let i = from; i <= region.endIdx; i++) {
         const p = points[i];
         if (!p || typeof p !== 'object') continue;
+        if (!Number.isFinite(p.t)) continue;
         out.push({ t: offset + (p.t - region.startT), elev: p.elev, hr: p.hr, speed: p.speed });
       }
       lastIdx = Math.max(lastIdx, region.endIdx);
@@ -142,7 +144,14 @@ export function mergeRunAggregates(points, run) {
     if (isFiniteNumber(p.elev)) elevs.push(p.elev);
   }
   const mean = (a) => (a.length > 0 ? a.reduce((s, v) => s + v, 0) / a.length : null);
-  const extreme = (a, f) => (a.length > 0 ? (f === 'min' ? Math.min(...a) : Math.max(...a)) : null);
+  const extreme = (a, f) => {
+    if (a.length === 0) return null;
+    let best = a[0];
+    for (let i = 1; i < a.length; i++) {
+      if (f === 'min' ? a[i] < best : a[i] > best) best = a[i];
+    }
+    return Number.isFinite(best) ? best : null;
+  };
   const avgHrSamples = mean(hrs);
   const avgSpeedSamples = mean(speeds);
   if (avgHrSamples !== null) out.avgHr = avgHrSamples;

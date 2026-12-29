@@ -77,6 +77,7 @@ export function lapRegions(points, laps) {
 
   const lapAt = (i) => (laps[i] && typeof laps[i] === 'object' ? laps[i] : { t: null, label: `Lap ${i + 1}` });
 
+  const finiteT = (point) => (point && typeof point === 'object' && Number.isFinite(point.t) ? point.t : null);
   const regions = [];
   let prevEnd = -1;
   for (let i = 0; i < laps.length; i++) {
@@ -91,8 +92,8 @@ export function lapRegions(points, laps) {
       t: lap.t,
       startIdx,
       endIdx,
-      startT: points[startIdx].t,
-      endT: points[endIdx].t,
+      startT: finiteT(points[startIdx]),
+      endT: finiteT(points[endIdx]),
     });
     prevEnd = endIdx;
   }
@@ -305,8 +306,10 @@ export function lapRuns(points, laps, fallbackSport = null) {
     if (mergeable) {
       cur.lapIdxs.push(i);
       cur.msgs.push(lap.msg);
-      cur.regions.push(regions[i]);
-      cur.boundaries.push(regions[i].startT);
+      if (regions[i]) {
+        cur.regions.push(regions[i]);
+        cur.boundaries.push(regions[i].startT);
+      }
     } else {
       cur = {
         sport,
@@ -314,7 +317,7 @@ export function lapRuns(points, laps, fallbackSport = null) {
         sportDisplay: sportName(sport) != null ? sportName(sport) : (sport !== null ? `sport ${sport}` : 'unknown sport'),
         lapIdxs: [i],
         msgs: [lap ? lap.msg : null],
-        regions: [regions[i]],
+        regions: regions[i] ? [regions[i]] : [],
         boundaries: [],
       };
       runs.push(cur);
@@ -326,10 +329,10 @@ export function lapRuns(points, laps, fallbackSport = null) {
     run.firstLap = run.lapIdxs[0] + 1;
     run.lastLap = run.lapIdxs[run.lapIdxs.length - 1] + 1;
     run.label = run.lapIdxs.length > 1 ? `Laps ${run.firstLap}–${run.lastLap}` : `Lap ${run.firstLap}`;
-    run.startIdx = first.startIdx;
-    run.endIdx = last.endIdx;
-    run.startT = first.startT;
-    run.endT = last.endT;
+    run.startIdx = first ? first.startIdx : null;
+    run.endIdx = last ? last.endIdx : null;
+    run.startT = first ? first.startT : null;
+    run.endT = last ? last.endT : null;
   }
   return runs;
 }
