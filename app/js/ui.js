@@ -579,7 +579,7 @@ export function init() {
     recordingSelect.addEventListener('change', () => showRecording(Number(recordingSelect.value)));
   }
 
-  // Milestone 11 — the number of the latest load. One that finishes after a newer
+  // Milestone 10.1 — the number of the latest load. One that finishes after a newer
   // pick is dropped, so the page never holds one file under another's name.
   let latestLoad = 0;
 
@@ -740,7 +740,7 @@ export function init() {
         if (selected && removedSet.has(selected)) {
           state.selection = null;
         } else if (sel.messages.length > 0) {
-          // Milestone 11: stay on the same message, not on the same position.
+          // Milestone 10.1: stay on the same message, not on the same position.
           const kept = selected ? sel.messages.indexOf(selected) : -1;
           sel.index = kept !== -1
             ? kept

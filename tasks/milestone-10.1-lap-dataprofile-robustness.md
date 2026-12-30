@@ -1,8 +1,8 @@
-# Milestone 11 — Lap / dataprofile robustness
+# Milestone 10.1 — Lap / dataprofile robustness
 
 Date: 2026-12-29
 
-Ported from the local `fit-file-editor` line, where it was Milestone 10 (commit `aa4750f`, 2026-12-26). It was renumbered because Milestone 10 here is "never lose a byte".
+Ported from the local `fit-file-editor` line, where it was Milestone 10 (commit `aa4750f`, 2026-12-26). It is 10.1 here because Milestone 10 is "never lose a byte" and the plan already gives 11 to "proof on a fresh clone".
 
 ## What changed
 
