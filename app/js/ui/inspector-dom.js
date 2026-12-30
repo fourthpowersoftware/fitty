@@ -104,7 +104,6 @@ export function createInspectorPanel({
     sel.index = cursor.index;
     const fitFile = getFitFile(); // entry snapshot — same value at both render-time reads below
     const msg = sel.messages[sel.index];
-    const msgIndex = fitFile ? fitFile.messages.indexOf(msg) : -1;
 
     if (inspectorNav) inspectorNav.hidden = false;
     if (inspectorCount) inspectorCount.textContent = `message ${sel.index + 1} of ${total}`;
@@ -131,7 +130,13 @@ export function createInspectorPanel({
           input.spellcheck = false;
           const commit = () => {
             if (input.dataset.t19done === `${r.fieldNumber}:${input.value}`) return;
-            const res = trySetField(getFitFile(), msgIndex, r.fieldNumber, r.inputKind, input.value);
+            const currentFile = getFitFile();
+            const currentIndex = currentFile && Array.isArray(currentFile.messages) ? currentFile.messages.indexOf(msg) : -1;
+            if (currentIndex === -1) {
+              setInspectorError('Message is no longer in the file.');
+              return;
+            }
+            const res = trySetField(currentFile, currentIndex, r.fieldNumber, r.inputKind, input.value);
             if (res.ok) {
               input.dataset.t19done = `${r.fieldNumber}:${input.value}`;
               clearInspectorError();
@@ -151,7 +156,13 @@ export function createInspectorPanel({
           clearBtn.textContent = 'clear';
           clearBtn.title = 'Set the field to its invalid (cleared) value';
           clearBtn.addEventListener('click', () => {
-            const res = tryDeleteField(getFitFile(), msgIndex, r.fieldNumber);
+            const currentFile = getFitFile();
+            const currentIndex = currentFile && Array.isArray(currentFile.messages) ? currentFile.messages.indexOf(msg) : -1;
+            if (currentIndex === -1) {
+              setInspectorError('Message is no longer in the file.');
+              return;
+            }
+            const res = tryDeleteField(currentFile, currentIndex, r.fieldNumber);
             if (res.ok) {
               clearInspectorError();
               renderInspector();
